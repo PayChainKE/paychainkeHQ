@@ -81,6 +81,7 @@ import { loadTariffCache, startTariffCacheRefreshInterval } from './services/tar
 import { loadSanctionsList, startSanctionsListRefreshInterval } from './services/sanctionsListCache.js';
 import { backfillNcbaMerchantCodes } from './migrations/backfillNcbaMerchantCodes.js';
 import { checkAndSendDormancyReminders } from './services/dormancyReminderService.js';
+import { resolveStuckEntries } from './services/stellarSettlementService.js';
 import { checkAndSendTaxDeadlineReminders } from './services/taxDeadlineReminderService.js';
 import { purgeExpiredRejectedKycDocuments } from './services/kycDocumentRetentionService.js';
 import { purgeExpiringTrashCloudinaryAssets } from './services/trashRetentionService.js';
@@ -540,6 +541,14 @@ async function bootstrap() {
   setInterval(() => {
     reconcileStuckStkRequests().catch((e) => console.error('STK reconciliation sweep failed:', e));
   }, 5 * 60 * 1000);
+
+  // Stellar pilot movements whose outcome was never confirmed: finishes or
+  // refunds them from what the ledger says. A single small database query when
+  // there are none. See services/stellarSettlementService.js.
+  resolveStuckEntries().catch((e) => console.error('Stellar resolve sweep failed:', e));
+  setInterval(() => {
+    resolveStuckEntries().catch((e) => console.error('Stellar resolve sweep failed:', e));
+  }, 60 * 1000);
 
   // Admin-automation scheduler — blog posts set to publish at a date, newsletters
   // scheduled for later, the recurring newsletter digest. Once a minute so

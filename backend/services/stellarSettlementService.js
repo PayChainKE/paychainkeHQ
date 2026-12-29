@@ -1,9 +1,11 @@
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import Merchant from '../models/Merchant.js';
 import Transaction from '../models/Transaction.js';
 import StellarLedgerEntry from '../models/StellarLedgerEntry.js';
 import * as stellar from '../utils/stellarHelper.js';
 import { getLiveKesToUsdcRate } from '../utils/rateEngine.js';
+import { debitAvailableBalance } from '../utils/availableBalance.js';
 
 // Stellar Instaward round two — testnet only, fiat side simulated.
 //
@@ -23,6 +25,9 @@ import { getLiveKesToUsdcRate } from '../utils/rateEngine.js';
 // reconciliation statement (with StellarExpert testnet links).
 
 export const MIN_SPLIT_KES = 1;
+// Ledger kinds shown on the reconciliation statements (manual swaps are only
+// tracked so a stuck one can be resolved).
+export const STATEMENT_KINDS = ['split_settlement', 'redemption'];
 let stellarCallTimeoutMs = Number(process.env.STELLAR_CALL_TIMEOUT_MS) || 25_000;
 // Test hook: the stress test shortens this to prove RPC-timeout handling.
 export const __setStellarTimeoutMs = (ms) => { stellarCallTimeoutMs = ms; };
@@ -42,6 +47,7 @@ const deps = {
   settle: stellar.settleInflationShield,
   sweep: stellar.swapUsdcToKesOnChain,
   balance: stellar.getWalletBalance,
+  lookup: stellar.lookupTransaction,
   rate: getLiveKesToUsdcRate,
 };
 export const __setStellarDeps = (overrides) => Object.assign(deps, overrides);
@@ -205,6 +211,217 @@ const assertPilotMerchant = (merchant) => {
   }
 };
 
+// ── Tracked on-chain sends ──────────────────────────────────────────────
+//
+// Every movement goes: ledger entry 'pending' -> transaction hash saved ->
+// sent -> 'completed' or 'failed'. If the outcome isn't known in time it is
+// left 'unconfirmed', and resolveStuckEntries() settles it later from what the
+// Stellar ledger says about that hash. Completing or failing an entry claims it
+// and moves the KES in one database transaction, so it can only happen once
+// whoever gets there first.
+
+const MASTER_LOCK = 'MASTER_WALLET';
+const UNFINISHED = ['pending', 'unconfirmed'];
+
+const inTransaction = async (fn) => {
+  const session = await mongoose.startSession();
+  try {
+    let result;
+    await session.withTransaction(async () => { result = await fn(session); });
+    return result;
+  } finally {
+    await session.endSession();
+  }
+};
+
+/**
+ * Runs one on-chain send in the sending wallet's queue. The timeout covers the
+ * send itself, not the wait in the queue. On error, err.notSent says that
+ * nothing ever left for the network.
+ */
+const sendTracked = (entryId, lockKey, send) => stellar.withAccountLock(lockKey, async () => {
+  const state = { prepared: false, cancelled: false };
+  const hooks = {
+    isCancelled: () => state.cancelled,
+    onPrepared: async ({ hash, expiresAt }) => {
+      state.prepared = false; // any earlier attempt was definitively rejected
+      if (state.cancelled) throw new Error('Cancelled before it was sent.');
+      state.prepared = true; // assume the worst while the write is in flight
+      try {
+        // Only while still pending: if the resolver already failed this entry
+        // (and refunded it), it must not be sent any more.
+        const saved = await StellarLedgerEntry.findOneAndUpdate(
+          { _id: entryId, status: 'pending' },
+          { $set: { pendingTxHash: hash, pendingTxExpiresAt: expiresAt } }
+        );
+        if (!saved || state.cancelled) throw new Error('Cancelled before it was sent.');
+      } catch (err) {
+        state.prepared = false;
+        throw err;
+      }
+    },
+  };
+  try {
+    return await withTimeout(send(hooks));
+  } catch (err) {
+    state.cancelled = true;
+    err.notSent = !state.prepared;
+    throw err;
+  }
+});
+
+const isKesFunded = (entry) =>
+  entry.kind === 'split_settlement' || (entry.kind === 'manual_swap' && entry.direction === 'KES_TO_USDC');
+
+/** Marks an entry failed and returns any KES taken for it. False if someone else already finished it. */
+async function failEntry(entry, { errorCode, errorMessage, match = {} }) {
+  const refundKes = isKesFunded(entry);
+  return inTransaction(async (session) => {
+    const claimed = await StellarLedgerEntry.findOneAndUpdate(
+      { _id: entry._id, status: { $in: UNFINISHED }, ...match },
+      { $set: { status: 'failed', errorCode, errorMessage: refundKes ? `${errorMessage} KES was returned to the merchant.` : errorMessage } },
+      { session }
+    );
+    if (!claimed) return false;
+    if (refundKes) await Merchant.updateOne({ _id: entry.merchantId }, { $inc: { kesBalance: entry.kesAmount } }, { session });
+    return true;
+  });
+}
+
+const mirrorTransaction = (entry, merchant, txHash) => {
+  const wallet = { name: merchant.businessName, id: merchant.stellarPublicKey };
+  const common = {
+    merchantId: merchant._id, accountNumber: merchant.ncbaMerchantCode, type: 'fx_swap',
+    kesAmount: entry.kesAmount, usdcAmount: entry.usdcAmount, status: 'completed', reference: txHash,
+  };
+  if (isKesFunded(entry)) {
+    const name = entry.kind === 'manual_swap' ? 'Manual Swap' : 'Auto-settlement';
+    return { ...common, amount: entry.usdcAmount, currency: 'USDC', sender: { name, id: 'MASTER_WALLET' }, recipient: wallet };
+  }
+  const recipient = entry.kind === 'manual_swap'
+    ? { name: 'Manual Swap', id: 'MASTER_WALLET' }
+    : { name: 'M-Pesa payout (simulated)', id: maskPhone(merchant.phone) || 'REGISTERED_PHONE' };
+  return { ...common, amount: entry.kesAmount, currency: 'KES', sender: wallet, recipient };
+};
+
+/**
+ * Records a confirmed on-chain movement: ledger entry, transaction row and
+ * balances together. Returns { entry, merchant } as they now stand; safe to
+ * call twice for the same entry.
+ */
+async function completeEntry(entry, txHash) {
+  const merchant = await Merchant.findById(entry.merchantId);
+  const usdcDelta = isKesFunded(entry) ? entry.usdcAmount : -entry.usdcAmount;
+
+  const receipt = {
+    entryId: String(entry._id), merchantId: String(entry.merchantId), kind: entry.kind,
+    kesAmount: entry.kesAmount, usdcAmount: entry.usdcAmount, rate: entry.rate, stellarTxHash: txHash,
+  };
+  let b2c = null;
+  if (entry.kind === 'split_settlement') receipt.sourceReference = entry.sourceReference || null;
+  if (entry.kind === 'redemption') {
+    b2c = buildSimulatedB2C({ phone: merchant.phone, kesAmount: entry.kesAmount, reference: String(entry._id) });
+    receipt.b2cTransactionId = b2c.response.Result.TransactionID;
+  }
+
+  // Prefer the real wallet balance; if it can't be read, adjust our own figure.
+  const liveUsdc = await withTimeout(deps.balance(merchant.stellarPublicKey), 5_000).catch(() => null);
+  const update = liveUsdc === null ? { $inc: { usdcBalance: usdcDelta } } : { $set: { usdcBalance: liveUsdc } };
+  if (entry.kind === 'manual_swap' && entry.direction === 'USDC_TO_KES') {
+    update.$inc = { ...update.$inc, kesBalance: entry.kesAmount };
+  }
+
+  const done = await inTransaction(async (session) => {
+    const claimed = await StellarLedgerEntry.findOneAndUpdate(
+      { _id: entry._id, status: { $in: UNFINISHED } },
+      { $set: { status: 'completed', stellarTxHash: txHash, receiptHash: buildReceiptHash(receipt), simulatedB2C: b2c, errorCode: null, errorMessage: null } },
+      { returnDocument: 'after', session }
+    );
+    if (!claimed) return null;
+    await Transaction.create([mirrorTransaction(entry, merchant, txHash)], { session });
+    const updated = await Merchant.findByIdAndUpdate(entry.merchantId, update, { returnDocument: 'after', session });
+    return { entry: claimed, merchant: updated };
+  });
+  if (done) return done;
+  // The resolver finished it first.
+  return { entry: await StellarLedgerEntry.findById(entry._id), merchant: await Merchant.findById(entry.merchantId) };
+}
+
+/**
+ * Handles a failed send: refunds straight away when nothing can have moved,
+ * otherwise leaves the entry for resolveStuckEntries(). Returns true if definitive.
+ */
+async function handleSendError(entry, err) {
+  const definitive = err.notSent || isDefinitiveFailure(err);
+  if (definitive) {
+    await failEntry(entry, { errorCode: err.code || 'STELLAR_REJECTED', errorMessage: err.message });
+  } else {
+    await StellarLedgerEntry.updateOne({ _id: entry._id, status: 'pending' }, {
+      $set: {
+        status: 'unconfirmed',
+        errorCode: err.code || 'STELLAR_UNCONFIRMED',
+        errorMessage: `${err.message} Checking the Stellar ledger; this completes or is reversed automatically.`,
+      },
+    });
+  }
+  console.error(`❌ Stellar ${entry.kind} ${definitive ? 'failed' : 'unconfirmed'} entry=${entry._id}: ${err.message}`);
+  return definitive;
+}
+
+// A 'pending' entry this old was abandoned (e.g. by a restart mid-send).
+const ABANDONED_AFTER_MS = 10 * 60 * 1000;
+let resolving = false;
+
+/**
+ * Settles entries whose outcome was never confirmed: completed if the
+ * transaction is on the ledger, failed (and refunded) if it was rejected, was
+ * never sent, or expired without landing. Anything still undecided waits for
+ * the next run. Entries from before hashes were tracked are left alone: there
+ * is nothing to look up, so they need a manual check.
+ */
+export async function resolveStuckEntries({ limit = 100 } = {}) {
+  const summary = { completed: 0, refunded: 0, waiting: 0 };
+  if (resolving) return summary;
+  resolving = true;
+  try {
+    const stuck = await StellarLedgerEntry.find({
+      hashTracked: true,
+      $or: [
+        { status: 'unconfirmed' },
+        { status: 'pending', createdAt: { $lt: new Date(Date.now() - ABANDONED_AFTER_MS) } },
+      ],
+    }).sort({ updatedAt: 1 }).limit(limit);
+
+    for (const entry of stuck) {
+      try {
+        const hash = entry.pendingTxHash;
+        const outcome = hash ? await withTimeout(deps.lookup(hash, entry.pendingTxExpiresAt)) : 'never_sent';
+        if (outcome === 'success') {
+          await completeEntry(entry, hash);
+          summary.completed++;
+        } else if (outcome === 'unknown') {
+          summary.waiting++;
+        } else {
+          // match: skip it if a newer attempt has replaced this hash meanwhile.
+          const failed = await failEntry(entry, {
+            errorCode: `STELLAR_${outcome.toUpperCase()}`,
+            errorMessage: 'The Stellar transaction did not go through.',
+            match: { pendingTxHash: hash },
+          });
+          if (failed) summary.refunded++;
+        }
+      } catch (err) {
+        summary.waiting++;
+        console.error(`⚠️ Could not resolve Stellar entry ${entry._id}:`, err.message);
+      }
+    }
+    if (stuck.length) console.log('[STELLAR_RESOLVE]', JSON.stringify(summary));
+    return summary;
+  } finally {
+    resolving = false;
+  }
+}
+
 // ── Settlement rule (Deliverable 1) ─────────────────────────────────────
 
 export const getSettlementRule = (merchant) => {
@@ -253,72 +470,44 @@ export async function applySettlementSplit({ merchantId, netAmount, sourceRefere
   const usdcAmount = round7(stellarKes * ratePerKes);
   if (!(usdcAmount > 0)) return { skipped: 'below_minimum' };
 
-  // One split per incoming payment: the unique index makes a webhook retry a no-op.
-  let entry;
+  // One split per incoming payment: the unique index makes a webhook retry a
+  // no-op. The entry and the KES debit are saved together, so a crash can't
+  // leave one without the other.
+  let entry; let debited;
   try {
-    entry = await StellarLedgerEntry.create({
-      merchantId, kind: 'split_settlement', status: 'pending', sourceReference: sourceReference || null,
-      splitPercent: rule.stellarSharePercent, kesAmount: stellarKes, usdcAmount, rate: ratePerKes,
+    await inTransaction(async (session) => {
+      [entry] = await StellarLedgerEntry.create([{
+        merchantId, kind: 'split_settlement', status: 'pending', sourceReference: sourceReference || null,
+        splitPercent: rule.stellarSharePercent, kesAmount: stellarKes, usdcAmount, rate: ratePerKes, hashTracked: true,
+      }], { session });
+      debited = await Merchant.findOneAndUpdate(
+        { _id: merchantId, kesBalance: { $gte: stellarKes } },
+        { $inc: { kesBalance: -stellarKes } },
+        { returnDocument: 'after', session }
+      );
+      if (!debited) {
+        await StellarLedgerEntry.updateOne({ _id: entry._id }, {
+          $set: { status: 'failed', errorCode: 'INSUFFICIENT_KES', errorMessage: 'Not enough KES balance to settle to Stellar.' },
+        }, { session });
+      }
     });
   } catch (err) {
     if (err?.code === 11000) return { skipped: 'already_split' };
     throw err;
   }
+  if (!debited) return { failed: 'INSUFFICIENT_KES', entryId: entry._id };
 
-  // Atomic conditional debit of exactly the amount just credited.
-  const debited = await Merchant.findOneAndUpdate(
-    { _id: merchantId, kesBalance: { $gte: stellarKes } },
-    { $inc: { kesBalance: -stellarKes } },
-    { returnDocument: 'after' }
-  );
-  if (!debited) {
-    await StellarLedgerEntry.updateOne({ _id: entry._id }, {
-      $set: { status: 'failed', errorCode: 'INSUFFICIENT_KES', errorMessage: 'Not enough KES balance to settle to Stellar.' },
-    });
-    return { failed: 'INSUFFICIENT_KES', entryId: entry._id };
-  }
-
+  let txHash;
   try {
-    const txHash = await withTimeout(deps.settle(merchant.stellarPublicKey, usdcAmount));
-    const receiptHash = buildReceiptHash({
-      entryId: String(entry._id), merchantId: String(merchantId), kind: 'split_settlement',
-      kesAmount: stellarKes, usdcAmount, rate: ratePerKes, stellarTxHash: txHash, sourceReference: sourceReference || null,
-    });
-    await StellarLedgerEntry.updateOne({ _id: entry._id }, { $set: { status: 'completed', stellarTxHash: txHash, receiptHash } });
-
-    try {
-      await Transaction.create({
-        merchantId, accountNumber: merchant.ncbaMerchantCode, type: 'fx_swap',
-        amount: usdcAmount, kesAmount: stellarKes, usdcAmount, currency: 'USDC', status: 'completed',
-        reference: txHash,
-        sender: { name: 'Auto-settlement', id: 'MASTER_WALLET' },
-        recipient: { name: merchant.businessName, id: merchant.stellarPublicKey },
-      });
-      await Merchant.updateOne({ _id: merchantId }, { $inc: { usdcBalance: usdcAmount } });
-    } catch (recordErr) {
-      // The chain leg is done and recorded on the ledger entry; only the
-      // convenience mirror rows failed. Reconcilable, so log and move on.
-      console.error(`⚠️ Split settled on-chain (${txHash}) but mirror rows failed:`, recordErr.message);
-    }
-    return { completed: true, entryId: entry._id, txHash, kesAmount: stellarKes, usdcAmount };
+    txHash = await sendTracked(entry._id, MASTER_LOCK, (hooks) => deps.settle(merchant.stellarPublicKey, usdcAmount, hooks));
   } catch (err) {
-    const definitive = isDefinitiveFailure(err);
-    if (definitive) {
-      // Provably nothing moved: give the merchant their KES back.
-      await Merchant.updateOne({ _id: merchantId }, { $inc: { kesBalance: stellarKes } });
-    }
-    await StellarLedgerEntry.updateOne({ _id: entry._id }, {
-      $set: {
-        status: definitive ? 'failed' : 'unconfirmed',
-        errorCode: err.code || (definitive ? 'STELLAR_REJECTED' : 'STELLAR_UNCONFIRMED'),
-        errorMessage: definitive
-          ? `${err.message} KES was returned to the merchant.`
-          : `${err.message} It may still confirm on the network — KES was NOT returned; reconcile against the wallet balance.`,
-      },
-    });
-    console.error(`❌ Settlement split ${definitive ? 'failed' : 'unconfirmed'} for ${merchantId}: ${err.message}`);
+    const definitive = await handleSendError(entry, err);
     return { [definitive ? 'failed' : 'unconfirmed']: err.code || err.message, entryId: entry._id };
   }
+  // If this throws, the entry stays pending with its hash and is completed by
+  // resolveStuckEntries().
+  await completeEntry(entry, txHash);
+  return { completed: true, entryId: entry._id, txHash, kesAmount: stellarKes, usdcAmount };
 }
 
 /** Fire-and-forget wrapper used at the incoming-payment credit points. */
@@ -368,25 +557,16 @@ export async function redeemToMpesa({ merchantId, usdcAmount }) {
 
   const entry = await StellarLedgerEntry.create({
     merchantId, kind: 'redemption', status: 'pending', kesAmount: kesEquivalent, usdcAmount: amount, rate: ratePerKes,
-    destinationPhoneMasked: maskPhone(merchant.phone),
+    destinationPhoneMasked: maskPhone(merchant.phone), hashTracked: true,
   });
   // Grant evidence: greppable server-log trail of each payout (search Render logs for [STELLAR_REDEEM]).
   console.log(`[STELLAR_REDEEM] trigger entry=${entry._id} merchant=${merchantId} usdc=${amount} kes=${kesEquivalent} rate=${ratePerKes} to=${maskPhone(merchant.phone)}`);
 
   let txHash;
   try {
-    txHash = await withTimeout(deps.sweep(merchant.stellarEncryptedSecretKey, amount));
+    txHash = await sendTracked(entry._id, merchant.stellarPublicKey, (hooks) => deps.sweep(merchant.stellarEncryptedSecretKey, amount, hooks));
   } catch (err) {
-    const definitive = isDefinitiveFailure(err);
-    await StellarLedgerEntry.updateOne({ _id: entry._id }, {
-      $set: {
-        status: definitive ? 'failed' : 'unconfirmed',
-        errorCode: err.code || (definitive ? 'STELLAR_REJECTED' : 'STELLAR_UNCONFIRMED'),
-        errorMessage: definitive
-          ? err.message
-          : `${err.message} The debit may still confirm — check the wallet balance before retrying.`,
-      },
-    });
+    const definitive = await handleSendError(entry, err);
     console.error(`[STELLAR_REDEEM] ${definitive ? 'failed' : 'unconfirmed'} entry=${entry._id} code=${err.code || '-'} ${err.message}`);
     throw new SettlementError(
       definitive ? err.message : 'The Stellar network did not confirm the payout in time. Check your balance before retrying.',
@@ -395,33 +575,12 @@ export async function redeemToMpesa({ merchantId, usdcAmount }) {
     );
   }
 
-  const b2c = buildSimulatedB2C({ phone: merchant.phone, kesAmount: kesEquivalent, reference: String(entry._id) });
-  const receiptHash = buildReceiptHash({
-    entryId: String(entry._id), merchantId: String(merchantId), kind: 'redemption',
-    kesAmount: kesEquivalent, usdcAmount: amount, rate: ratePerKes, stellarTxHash: txHash,
-    b2cTransactionId: b2c.response.Result.TransactionID,
-  });
-
-  await StellarLedgerEntry.updateOne({ _id: entry._id }, {
-    $set: { status: 'completed', stellarTxHash: txHash, receiptHash, simulatedB2C: b2c },
-  });
+  const { entry: completed } = await completeEntry(entry, txHash);
+  const { receiptHash, simulatedB2C: b2c } = completed;
   console.log(`[STELLAR_REDEEM] stellar_debit_confirmed entry=${entry._id} tx=${txHash} ${explorerTxUrl(txHash)}`);
   console.log(`[STELLAR_REDEEM] simulated_b2c_request entry=${entry._id} ${JSON.stringify({ ...b2c.request, PartyB: maskPhone(merchant.phone) })}`);
   console.log(`[STELLAR_REDEEM] simulated_b2c_response entry=${entry._id} ${JSON.stringify(b2c.response)}`);
   console.log(`[STELLAR_REDEEM] completed entry=${entry._id} receipt=${receiptHash}`);
-
-  try {
-    await Transaction.create({
-      merchantId, accountNumber: merchant.ncbaMerchantCode, type: 'fx_swap',
-      amount: kesEquivalent, kesAmount: kesEquivalent, usdcAmount: amount, currency: 'KES', status: 'completed',
-      reference: txHash,
-      sender: { name: merchant.businessName, id: merchant.stellarPublicKey },
-      recipient: { name: 'M-Pesa payout (simulated)', id: maskPhone(merchant.phone) || 'REGISTERED_PHONE' },
-    });
-    await Merchant.updateOne({ _id: merchantId }, { $set: { usdcBalance: Math.max(0, round7(liveUsdc - amount)) } });
-  } catch (recordErr) {
-    console.error(`⚠️ Redemption confirmed on-chain (${txHash}) but mirror rows failed:`, recordErr.message);
-  }
 
   return {
     entryId: String(entry._id),
@@ -438,9 +597,68 @@ export async function redeemToMpesa({ merchantId, usdcAmount }) {
   };
 }
 
+// ── Manual swap (the merchant's Convert button) ─────────────────────────
+
+/**
+ * Converts KES to USDC or back at the merchant's request. Throws a
+ * SettlementError; when its code is SWAP_UNCONFIRMED nothing was refunded yet,
+ * because the transfer may still land — resolveStuckEntries() decides.
+ */
+export async function swapManually({ merchantId, direction, amount }) {
+  const merchant = await Merchant.findById(merchantId).select('+stellarEncryptedSecretKey');
+  assertPilotMerchant(merchant);
+  const toUsdc = direction === 'KES_TO_USDC';
+  const ratePerKes = await deps.rate();
+  const kesAmount = toUsdc ? amount : round2(amount / ratePerKes);
+  const usdcAmount = toUsdc ? round7(amount * ratePerKes) : round7(amount);
+  if (!(usdcAmount > 0 && kesAmount > 0)) throw new SettlementError('Swap amount too small.', 'INVALID_AMOUNT');
+
+  if (!toUsdc) {
+    let liveUsdc;
+    try {
+      liveUsdc = await withTimeout(deps.balance(merchant.stellarPublicKey));
+    } catch {
+      throw new SettlementError('Could not read the Stellar wallet balance. Please try again.', 'RPC_ERROR', 503);
+    }
+    if (liveUsdc < usdcAmount) throw new SettlementError('Insufficient USDC balance', 'INSUFFICIENT_USDC');
+  }
+
+  const entry = await inTransaction(async (session) => {
+    if (toUsdc) {
+      // Also holds back money credited in the last 2 minutes (see
+      // utils/availableBalance.js). Internal, no money leaves PayChain.
+      const debited = await debitAvailableBalance(merchant._id, kesAmount, { allowTestAccounts: true, session });
+      if (!debited) {
+        throw new SettlementError('Insufficient available KES balance — a recent credit may still be briefly held.', 'INSUFFICIENT_KES');
+      }
+    }
+    const [created] = await StellarLedgerEntry.create([{
+      merchantId, kind: 'manual_swap', direction, status: 'pending', kesAmount, usdcAmount, rate: ratePerKes, hashTracked: true,
+    }], { session });
+    return created;
+  });
+
+  let txHash;
+  try {
+    txHash = toUsdc
+      ? await sendTracked(entry._id, MASTER_LOCK, (hooks) => deps.settle(merchant.stellarPublicKey, usdcAmount, hooks))
+      : await sendTracked(entry._id, merchant.stellarPublicKey, (hooks) => deps.sweep(merchant.stellarEncryptedSecretKey, usdcAmount, hooks));
+  } catch (err) {
+    if (await handleSendError(entry, err)) {
+      throw new SettlementError(`${err.message} ${toUsdc ? 'Your KES was refunded.' : 'Your USDC was not converted.'}`, err.code || 'STELLAR_REJECTED', 502);
+    }
+    throw new SettlementError(
+      'The Stellar network has not confirmed this swap yet. It will complete or be reversed automatically within a few minutes, so please don\'t retry it.',
+      'SWAP_UNCONFIRMED', 504
+    );
+  }
+  const { merchant: updated } = await completeEntry(entry, txHash);
+  return { txHash, kesAmount, usdcAmount, kesBalance: updated.kesBalance, usdcBalance: updated.usdcBalance };
+}
+
 // ── Reconciliation statement ────────────────────────────────────────────
 
 export async function listLedgerEntries(merchantId, { limit = 500 } = {}) {
-  const rows = await StellarLedgerEntry.find({ merchantId }).sort({ createdAt: -1 }).limit(limit).lean();
+  const rows = await StellarLedgerEntry.find({ merchantId, kind: { $in: STATEMENT_KINDS } }).sort({ createdAt: -1 }).limit(limit).lean();
   return rows.map((r) => ({ ...r, stellarExpertUrl: explorerTxUrl(r.stellarTxHash) }));
 }

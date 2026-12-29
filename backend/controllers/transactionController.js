@@ -8,7 +8,8 @@ import bcrypt from 'bcryptjs';
 import { initiateAndTrackNcbaStk } from './mpesaController.js';
 import { MerchantLockedError } from '../services/stkSendFailureService.js';
 import { canReceivePayments, merchantBlockedMessage, PAYMENT_ACCEPTANCE_FIELDS, MERCHANT_CANNOT_RECEIVE_MESSAGE } from '../utils/merchantPaymentAcceptance.js';
-import { settleInflationShield, provisionMerchantWallet, getWalletBalance, swapUsdcToKesOnChain } from '../utils/stellarHelper.js';
+import { provisionMerchantWallet, getWalletBalance } from '../utils/stellarHelper.js';
+import { swapManually, SettlementError } from '../services/stellarSettlementService.js';
 import { encryptKey } from '../utils/cryptoHelper.js';
 import { getLiveKesToUsdcRate } from '../utils/rateEngine.js';
 import { sendWalletActivationEmail, sendStatementEmail } from '../utils/resend.js';
@@ -250,8 +251,11 @@ export const swapKesToUsdc = async (req, res) => {
     if (!Number.isFinite(numericSwapAmount) || numericSwapAmount <= 0) {
       return res.status(400).json({ error: 'Valid amount is required' });
     }
+    if (!['KES_TO_USDC', 'USDC_TO_KES'].includes(direction)) {
+      return res.status(400).json({ error: 'Invalid swap direction' });
+    }
 
-    const merchant = await Merchant.findById(req.merchant._id).select('+stellarEncryptedSecretKey');
+    const merchant = await Merchant.findById(req.merchant._id);
 
     if (!merchant) {
       return res.status(404).json({ error: 'Merchant not found' });
@@ -287,134 +291,35 @@ export const swapKesToUsdc = async (req, res) => {
       throw e;
     }
 
-    const liveRate = await getLiveKesToUsdcRate(); // Returns USDC per 1 KES
-
-    if (direction === 'KES_TO_USDC') {
-      // Atomic conditional deduct — avoids two concurrent swaps both
-      // passing a stale in-memory balance check. Also holds back money
-      // credited in the last 2 minutes (see utils/availableBalance.js).
-      // Internal demo-only conversion, no money leaves PayChain.
-      const debited = await debitAvailableBalance(merchant._id, amount, { allowTestAccounts: true });
-      if (!debited) {
-        return res.status(400).json({ error: 'Insufficient available KES balance — a recent credit may still be briefly held.' });
-      }
-
-      const usdcPayoutValue = (amount * liveRate).toFixed(7);
-      console.log(`💱 Manual Swap: Converting ${amount} KES to ${usdcPayoutValue} USDC for ${merchant.ncbaMerchantCode}`);
-
-      try {
-        const txHash = await settleInflationShield(merchant.stellarPublicKey, usdcPayoutValue);
-
-        await Transaction.create({
-          merchantId: merchant._id,
-          accountNumber: merchant.ncbaMerchantCode,
-          type: 'fx_swap',
-          amount: parseFloat(usdcPayoutValue),
-          kesAmount: amount,
-          usdcAmount: parseFloat(usdcPayoutValue),
-          currency: 'USDC',
-          status: 'completed',
-          reference: txHash,
-          sender: { name: 'Manual Swap', id: 'MASTER_WALLET' },
-          recipient: { name: merchant.businessName, id: merchant.stellarPublicKey }
-        });
-
-        const credited = await Merchant.findByIdAndUpdate(
-          merchant._id,
-          { $inc: { usdcBalance: parseFloat(usdcPayoutValue) } },
-          { returnDocument: 'after' }
-        );
-
-        if (merchant.phone) {
-          const { date, time } = formatTransactionDateTime();
-          safeSendSMS({
-            to: merchant.phone,
-            message: `Swap Confirmed. Ksh ${formatKes(amount)} converted to ${usdcPayoutValue} USDC on ${date} at ${time}. New KES balance: Ksh ${formatKes(debited.kesBalance)}.`,
-          }).then((result) => {
-            if (!result.success) console.error(`Swap SMS failed for merchant ${merchant._id}:`, result.error);
-          });
-        }
-
-        res.status(200).json({
-          success: true,
-          message: 'Swap successful',
-          newKesBalance: debited.kesBalance,
-          newUsdcBalance: credited.usdcBalance,
-          txHash
-        });
-
-      } catch (e) {
-        console.error('❌ KES→USDC swap failed:', e.message);
-        await Merchant.findByIdAndUpdate(merchant._id, { $inc: { kesBalance: amount } });
-        return res.status(500).json({ error: e.message || 'Blockchain settlement failed. KES balance refunded.' });
-      }
-    } else if (direction === 'USDC_TO_KES') {
-      const liveUsdcBalance = await getWalletBalance(merchant.stellarPublicKey);
-      if (liveUsdcBalance < amount) {
-        return res.status(400).json({ error: 'Insufficient USDC balance' });
-      }
-
-      // Rounded to 2dp before it ever touches kesBalance, matching every
-      // other credit in the codebase — an unrounded float here would drift
-      // computeExpectedPoolBalance's aggregate (revenueSweepService.js)
-      // away from the real bank balance by fractions of a shilling per
-      // swap, invisible until it accumulates into a real reconciliation
-      // mismatch.
-      const kesPayoutValue = Math.round((amount / liveRate) * 100) / 100;
-      console.log(`💱 Manual Swap: Converting ${amount} USDC to ${kesPayoutValue} KES for ${merchant.ncbaMerchantCode}`);
-
-      try {
-        const txHash = await swapUsdcToKesOnChain(merchant.stellarEncryptedSecretKey, amount);
-
-        // usdcBalance is set (not $inc'd) to match the just-fetched live
-        // chain balance minus this swap — kesBalance is a pure atomic
-        // credit, consistent with the KES_TO_USDC branch above.
-        const updated = await Merchant.findByIdAndUpdate(
-          merchant._id,
-          { $inc: { kesBalance: kesPayoutValue }, $set: { usdcBalance: liveUsdcBalance - amount } },
-          { returnDocument: 'after' }
-        );
-        merchant.kesBalance = updated.kesBalance;
-        merchant.usdcBalance = updated.usdcBalance;
-
-        await Transaction.create({
-          merchantId: merchant._id,
-          accountNumber: merchant.ncbaMerchantCode,
-          type: 'fx_swap',
-          amount: kesPayoutValue,
-          kesAmount: kesPayoutValue,
-          usdcAmount: amount,
-          currency: 'KES',
-          status: 'completed',
-          reference: txHash,
-          sender: { name: merchant.businessName, id: merchant.stellarPublicKey },
-          recipient: { name: 'Manual Swap', id: 'MASTER_WALLET' }
-        });
-
-        if (merchant.phone) {
-          const { date, time } = formatTransactionDateTime();
-          safeSendSMS({
-            to: merchant.phone,
-            message: `Swap Confirmed. ${Number(amount).toLocaleString()} USDC converted to Ksh ${formatKes(kesPayoutValue)} on ${date} at ${time}. New KES balance: Ksh ${formatKes(merchant.kesBalance)}.`,
-          }).then((result) => {
-            if (!result.success) console.error(`Swap SMS failed for merchant ${merchant._id}:`, result.error);
-          });
-        }
-
-        res.status(200).json({
-          success: true,
-          message: 'Swap successful',
-          newKesBalance: merchant.kesBalance,
-          newUsdcBalance: merchant.usdcBalance,
-          txHash
-        });
-      } catch (e) {
-        console.error('❌ USDC→KES sweep failed:', e.message);
-        return res.status(500).json({ error: e.message || 'Blockchain sweep failed. USDC was not converted.' });
-      }
-    } else {
-      return res.status(400).json({ error: 'Invalid swap direction' });
+    let swap;
+    try {
+      swap = await swapManually({ merchantId: merchant._id, direction, amount: numericSwapAmount });
+    } catch (e) {
+      if (e instanceof SettlementError) return res.status(e.status).json({ error: e.message, code: e.code });
+      throw e;
     }
+
+    if (merchant.phone) {
+      const { date, time } = formatTransactionDateTime();
+      const kes = `Ksh ${formatKes(swap.kesAmount)}`;
+      const converted = direction === 'KES_TO_USDC'
+        ? `${kes} converted to ${swap.usdcAmount.toFixed(7)} USDC`
+        : `${swap.usdcAmount.toLocaleString()} USDC converted to ${kes}`;
+      safeSendSMS({
+        to: merchant.phone,
+        message: `Swap Confirmed. ${converted} on ${date} at ${time}. New KES balance: Ksh ${formatKes(swap.kesBalance)}.`,
+      }).then((result) => {
+        if (!result.success) console.error(`Swap SMS failed for merchant ${merchant._id}:`, result.error);
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Swap successful',
+      newKesBalance: swap.kesBalance,
+      newUsdcBalance: swap.usdcBalance,
+      txHash: swap.txHash
+    });
 
   } catch (error) {
     console.error('❌ Error swapping currency:', error);
@@ -646,7 +551,12 @@ export const syncWalletBalance = async (req, res) => {
       return res.status(400).json({ error: 'Digital Wallet not activated' });
     }
 
-    const liveBalance = await getWalletBalance(merchant.stellarPublicKey);
+    let liveBalance;
+    try {
+      liveBalance = await getWalletBalance(merchant.stellarPublicKey);
+    } catch {
+      return res.status(503).json({ error: 'Could not reach the Stellar network. Your last known balance is unchanged.' });
+    }
     const previousBalance = merchant.usdcBalance || 0;
 
     // If the live on-chain balance is strictly greater, it means an external deposit occurred.

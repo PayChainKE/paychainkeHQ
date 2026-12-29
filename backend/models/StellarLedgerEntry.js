@@ -10,12 +10,15 @@ import mongoose from 'mongoose';
 // Testnet + simulated fiat only — nothing here moves real money.
 const StellarLedgerEntrySchema = new mongoose.Schema({
   merchantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Merchant', required: true, index: true },
-  kind: { type: String, enum: ['split_settlement', 'redemption'], required: true },
+  kind: { type: String, enum: ['split_settlement', 'redemption', 'manual_swap'], required: true },
+  // manual_swap only (the merchant's own Convert button). Kept so a stuck swap
+  // can be resolved; not part of the settlement/redemption statements.
+  direction: { type: String, enum: ['KES_TO_USDC', 'USDC_TO_KES', null], default: null },
   // pending: on-chain leg not finished yet. completed: confirmed on the
   // ledger. failed: definitively rejected (nothing moved, KES refunded).
   // unconfirmed: the network call timed out / errored ambiguously — it may or
-  // may not have landed, so it is never auto-refunded (that could pay twice);
-  // it stays visible for reconciliation against the on-chain balance.
+  // may not have landed. resolveStuckEntries() looks up pendingTxHash and
+  // completes it, or refunds it once the transaction has provably expired.
   status: { type: String, enum: ['pending', 'completed', 'failed', 'unconfirmed'], default: 'pending' },
   // The incoming payment (Transaction.reference) a split was taken from.
   sourceReference: { type: String, default: null },
@@ -25,6 +28,13 @@ const StellarLedgerEntrySchema = new mongoose.Schema({
   // USDC per 1 KES at the time.
   rate: { type: Number, default: null },
   stellarTxHash: { type: String, default: null },
+  // The transaction being attempted, saved before it is sent. Moves to
+  // stellarTxHash only once confirmed on the ledger.
+  pendingTxHash: { type: String, default: null },
+  pendingTxExpiresAt: { type: Date, default: null },
+  // True when pendingTxHash is reliably recorded, so its absence proves
+  // nothing was sent. Older rows lack this and are never auto-resolved.
+  hashTracked: { type: Boolean, default: false },
   receiptHash: { type: String, default: null },
   // Redemptions only: the simulated Safaricom B2C request/response. Never sent
   // anywhere — generated locally and stored for the audit trail.
