@@ -21,6 +21,63 @@ const shortHash = (h) => (h ? `${h.slice(0, 8)}…${h.slice(-6)}` : '');
 const fmtUsdc = (v) => `${Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 4 })} USDC`;
 const fmtDate = (d) => new Date(d).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
+// Real payments copied to testnet (see backend services/stellarShadowService.js).
+function ShadowMode() {
+  const [shadow, setShadow] = useState(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    api.get('/api/admin/stellar/shadow').then((r) => setShadow(r.data.data)).catch(() => setError(true));
+  }, []);
+  if (error) return <p className="text-xs text-red-600">Could not load the shadow mode records.</p>;
+  if (!shadow) return null;
+  return (
+    <section className="bg-surface-container-lowest border border-outline-variant/40 rounded-lg overflow-hidden">
+      <div className="p-4">
+        <h3 className="text-sm font-bold text-on-surface">Real payments recorded on testnet · {shadow.enabled ? 'on' : 'off'}</h3>
+        <p className="text-xs text-on-surface-variant mt-1">
+          Testnet copies of real merchant payments. No money moves, and merchants are not notified.
+          {' '}{shadow.merchants} merchants included · {shadow.completed} recorded · {shadow.waiting} waiting · {shadow.failed} failed.
+        </p>
+      </div>
+      {shadow.records.length > 0 && (
+        <div className="overflow-x-auto border-t border-outline-variant/40">
+          <table className="w-full text-xs">
+            <thead className="bg-surface-container/70 text-2xs font-bold uppercase tracking-[0.14em] text-on-surface-variant">
+              <tr>
+                <th className="text-left px-4 py-3">Payment date</th>
+                <th className="text-left px-3 py-3">Merchant</th>
+                <th className="text-left px-3 py-3">Status</th>
+                <th className="text-right px-3 py-3">KES</th>
+                <th className="text-right px-3 py-3">Test USDC</th>
+                <th className="text-left px-4 py-3">Stellar transaction</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shadow.records.map((r) => (
+                <tr key={r._id} className="border-t border-outline-variant/40">
+                  <td className="px-4 py-3 whitespace-nowrap text-on-surface-variant">{fmtDate(r.paidAt)}</td>
+                  <td className="px-3 py-3 font-semibold text-on-surface">{r.businessName}</td>
+                  <td className="px-3 py-3">
+                    <span className={`inline-block px-2 py-0.5 rounded border text-2xs font-bold uppercase tracking-wide ${STATUS_STYLE[r.status] || ''}`}>{r.status}</span>
+                    {r.errorMessage && <div className="text-2xs text-red-600 mt-1 max-w-56">{r.errorMessage}</div>}
+                  </td>
+                  <td className="px-3 py-3 text-right tabular-nums">{formatKES(r.kesAmount)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{fmtUsdc(r.usdcAmount)}</td>
+                  <td className="px-4 py-3">
+                    {r.stellarExpertUrl
+                      ? <a href={r.stellarExpertUrl} target="_blank" rel="noopener noreferrer" className="font-mono text-blue-700 hover:underline">{shortHash(r.stellarTxHash)}</a>
+                      : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default function StellarStatement() {
   const [filters, setFilters] = useState({ merchantId: '', from: '', to: '', onChainOnly: false });
   const [data, setData] = useState(null);
@@ -286,6 +343,8 @@ export default function StellarStatement() {
           )}
           {data?.truncated && <div className="px-4 py-2 text-2xs text-amber-700 border-t border-outline-variant/40">Showing the newest 5,000 entries — narrow the dates to see older ones.</div>}
         </div>
+
+        <ShadowMode />
       </div>
     </Layout>
   );

@@ -27,6 +27,8 @@ type Stats = {
     usdcConversions: number; usdcConverted: number;
   };
   last30Days: { paymentVolume: number; transactions: number; volumeGrowthPct: number | null };
+  // Absent until the backend with shadow mode is deployed.
+  stellarTestnet?: { paymentsRecorded: number; totalCollections: number; kesValue: number; merchants: number };
   monthly: MonthRow[];
 };
 
@@ -117,7 +119,7 @@ export default function Traction(): JSX.Element {
           </h1>
           <p className="mt-4 text-lg text-slate-600 dark:text-slate-300">
             Real, verifiable numbers from the PayChain platform — Kenyan merchants collecting via NCBA virtual
-            accounts and M-PESA, paying out over PesaLink, and settling on Stellar. Updated automatically.
+            accounts and M-PESA, and paying out over PesaLink. Updated automatically.
           </p>
           {stats && (
             <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
@@ -173,6 +175,25 @@ export default function Traction(): JSX.Element {
                 <StatTile icon={Globe2} label="Stellar wallets" value={stats.merchants.stellarWallets.toLocaleString('en-KE')} sub={`${stats.lifetime.usdcConversions.toLocaleString('en-KE')} KES→USDC conversions`} />
               </div>
             </section>
+
+            {/* Real payments also copied to Stellar testnet. Not extra volume. */}
+            {!!stats.stellarTestnet?.paymentsRecorded && (
+              <section aria-labelledby="stellar" className="mt-12">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 id="stellar" className="text-xl font-semibold text-slate-900 dark:text-white">Also recorded on Stellar</h2>
+                  <span className="rounded-full border border-slate-300 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300">Testnet</span>
+                </div>
+                <p className="mt-2 max-w-3xl text-sm text-slate-600 dark:text-slate-300">
+                  These are real customer payments, settled in KES and already counted above. Each one also has a
+                  matching transaction on the Stellar test network, using test USDC with no cash value.
+                </p>
+                <div className="mt-4 grid gap-4 sm:grid-cols-3">
+                  <StatTile icon={Globe2} label="Payments recorded" value={stats.stellarTestnet.paymentsRecorded.toLocaleString('en-KE')} sub={`of ${stats.stellarTestnet.totalCollections.toLocaleString('en-KE')} customer payments`} />
+                  <StatTile icon={Activity} label="KES value of those payments" value={compactKes(stats.stellarTestnet.kesValue)} sub="Included in the volume above" />
+                  <StatTile icon={Building2} label="Merchants included" value={stats.stellarTestnet.merchants.toLocaleString('en-KE')} />
+                </div>
+              </section>
+            )}
 
             {/* Charts */}
             {monthly.length > 0 && (
@@ -244,6 +265,9 @@ export default function Traction(): JSX.Element {
               <ul className="space-y-3 text-sm text-slate-600 lg:col-span-2 dark:text-slate-300">
                 <li><strong className="text-slate-900 dark:text-white">Only completed money movement.</strong> Pending and failed transactions are excluded.</li>
                 <li><strong className="text-slate-900 dark:text-white">No double counting.</strong> Volume is customer collections plus merchant payouts. Internal legs — settlements, FX swaps and top-ups — are not added on top.</li>
+                {!!stats.stellarTestnet?.paymentsRecorded && (
+                  <li><strong className="text-slate-900 dark:text-white">Stellar records are copies.</strong> They run on testnet and add nothing to volume or transaction counts.</li>
+                )}
                 <li><strong className="text-slate-900 dark:text-white">Production only.</strong> Everything before {fullDate(stats.liveSince)} was pre-launch testing and is excluded.</li>
                 <li><strong className="text-slate-900 dark:text-white">Anonymised.</strong> Figures are aggregates; no merchant or customer data is published.</li>
               </ul>
