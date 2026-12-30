@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Merchant from '../models/Merchant.js';
 import StellarLedgerEntry from '../models/StellarLedgerEntry.js';
-import { explorerTxUrl, ledgerEntryToRow, RECONCILIATION_COLUMNS } from '../services/stellarSettlementService.js';
+import { explorerTxUrl, ledgerEntryToRow, RECONCILIATION_COLUMNS, STATEMENT_KINDS } from '../services/stellarSettlementService.js';
 import { logAudit } from '../utils/auditLog.js';
 import { adminActor } from './adminController.js';
 
@@ -32,7 +32,7 @@ async function loadStatement(query) {
     .lean();
   const pilotIds = pilots.map((p) => p._id);
 
-  const filter = { merchantId: { $in: pilotIds } };
+  const filter = { merchantId: { $in: pilotIds }, kind: { $in: STATEMENT_KINDS } };
   if (query.merchantId) {
     if (!mongoose.Types.ObjectId.isValid(query.merchantId) || !pilotIds.some((id) => String(id) === String(query.merchantId))) {
       return { error: 'Choose one of the Stellar pilot accounts.' };

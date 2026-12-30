@@ -1,10 +1,11 @@
 // Stellar Instaward round two — pilot stress test.
 //
-// Runs 50 operations across 5 separate Stellar pilot merchants against the
+// Runs 63 operations across 5 separate Stellar pilot merchants against the
 // real backend code (creditNcbaCollection -> settlement split, and the
 // Request Payout / redemption service), injects the failure cases the
 // deliverable calls out (low balance, RPC timeout, an underfunded master
-// wallet), then checks the money invariants and writes a report with the
+// wallet, payments landing at the same instant, a lost confirmation), lets the
+// resolver settle whatever was left unconfirmed, then checks the money invariants and writes a report with the
 // StellarExpert links.
 //
 //   Usage (from repo root):
@@ -61,29 +62,45 @@ const inject = { settle: null, sweep: null };
 // ── Chain layer ─────────────────────────────────────────────────────────
 const fake = { masterUsdc: 1_000_000, wallets: new Map(), keyToPub: new Map(), txs: 0 };
 const fakeHash = () => crypto.randomBytes(32).toString('hex');
-const never = () => new Promise(() => {});
+// A send that got as far as being recorded, then went silent and never landed.
+const sentThenSilent = async (hooks) => {
+  await hooks.onPrepared({ hash: fakeHash(), expiresAt: new Date(Date.now() - 60_000) });
+  return new Promise(() => {});
+};
 
 const realDeps = { settle: stellar.settleInflationShield, sweep: stellar.swapUsdcToKesOnChain, balance: stellar.getWalletBalance };
+const landed = new Set();
+let masterBusy = false;
 const mockDeps = {
   rate: async () => 1 / 130,
-  settle: async (pub, amount) => {
-    await sleep(20);
+  settle: async (pub, amount, hooks) => {
+    // Like the real network: two sends from one wallet at once collide.
+    if (masterBusy) throw new Error('Blockchain settlement failed ({"transaction":"tx_bad_seq"}).');
+    masterBusy = true;
+    try { await sleep(20); } finally { masterBusy = false; }
+    const hash = fakeHash();
+    await hooks.onPrepared({ hash, expiresAt: new Date(Date.now() + 30_000) });
     if (Number(amount) > fake.masterUsdc) throw new Error('Master wallet has insufficient USDC balance.');
     fake.masterUsdc -= Number(amount);
     fake.wallets.set(pub, (fake.wallets.get(pub) || 0) + Number(amount));
     fake.txs++;
-    return fakeHash();
+    landed.add(hash);
+    return hash;
   },
-  sweep: async (encKey, amount) => {
+  sweep: async (encKey, amount, hooks) => {
     await sleep(20);
+    const hash = fakeHash();
+    await hooks.onPrepared({ hash, expiresAt: new Date(Date.now() + 30_000) });
     const pub = fake.keyToPub.get(encKey);
     if ((fake.wallets.get(pub) || 0) < Number(amount)) throw new Error('Merchant wallet has insufficient USDC to sweep.');
     fake.wallets.set(pub, fake.wallets.get(pub) - Number(amount));
     fake.masterUsdc += Number(amount);
     fake.txs++;
-    return fakeHash();
+    landed.add(hash);
+    return hash;
   },
   balance: async (pub) => fake.wallets.get(pub) || 0,
+  lookup: async (hash) => (landed.has(hash) ? 'success' : 'expired'),
 };
 
 const base = MODE === 'live' ? realDeps : mockDeps;
@@ -91,12 +108,13 @@ settlement.__setStellarDeps({
   ...(MODE === 'live' ? { rate: async () => 1 / 130 } : {}),   // fixed rate: reproducible statements
   ...base,
   settle: async (...a) => {
-    if (inject.settle === 'timeout') { inject.settle = null; return never(); }
+    if (inject.settle === 'timeout') { inject.settle = null; return sentThenSilent(a[2]); }
     if (inject.settle === 'underfunded') { inject.settle = null; throw new Error('Master wallet has insufficient USDC balance.'); }
+    if (inject.settle === 'lost-confirmation') { inject.settle = null; await base.settle(...a); return new Promise(() => {}); }
     return base.settle(...a);
   },
   sweep: async (...a) => {
-    if (inject.sweep === 'timeout') { inject.sweep = null; return never(); }
+    if (inject.sweep === 'timeout') { inject.sweep = null; return sentThenSilent(a[2]); }
     return base.sweep(...a);
   },
 });
@@ -277,6 +295,69 @@ for (const i of [0, 2]) {
   } catch (e) { check('extra redemption should succeed', false, `${e.code}: ${e.message}`); log('redeem', i, `UNEXPECTED ${e.code}`); }
 }
 
+// ── Simultaneous payments ───────────────────────────────────────────────
+// All of these need the master wallet at the same instant.
+console.log('\nSimultaneous payments:');
+{
+  const burst = [0, 1, 2, 3, 0, 1, 2, 3].map((i, n) => ({ i, ref: `STRESS-${RUN_ID}-burst-${n}` }));
+  const credits = await Promise.all(burst.map(async ({ i, ref }) =>
+    creditNcbaCollection({ merchant: await Merchant.findById(merchants[i].id), grossAmount: 1000, bankRef: ref })));
+  burst.forEach(({ i }, n) => { merchants[i].netCredits = round2(merchants[i].netCredits + credits[n].netAmount); });
+  const entries = await Promise.all(burst.map(({ ref }) => waitTerminal(ref, 120_000)));
+  entries.forEach((e, n) => {
+    check(`simultaneous payment ${n + 1} settled`, e?.status === 'completed', `got ${e?.status} ${e?.errorMessage || ''}`);
+    log('payment (simultaneous)', burst[n].i, `${e?.status} -> ${e?.usdcAmount} USDC`, { txHash: e?.stellarTxHash });
+  });
+}
+
+// ── A payment that landed but whose confirmation was lost ───────────────
+{
+  const ref = `STRESS-${RUN_ID}-lost`;
+  inject.settle = 'lost-confirmation';
+  settlement.__setStellarTimeoutMs(MODE === 'live' ? 15_000 : 500);
+  const credited = await creditNcbaCollection({ merchant: await Merchant.findById(merchants[0].id), grossAmount: 1000, bankRef: ref });
+  merchants[0].netCredits = round2(merchants[0].netCredits + credited.netAmount);
+  const entry = await waitTerminal(ref);
+  settlement.__setStellarTimeoutMs(Number(process.env.STELLAR_CALL_TIMEOUT_MS) || 25_000);
+  check('lost confirmation -> unconfirmed at first', entry?.status === 'unconfirmed', `got ${entry?.status}`);
+  log('payment + LOST CONFIRMATION', 0, `handled: ${entry?.status}`);
+}
+
+// ── Manual swaps, including one that goes silent ────────────────────────
+{
+  const mm = merchants[1];
+  // Older money: anything credited in the last 2 minutes can't be swapped yet.
+  await Merchant.updateOne({ _id: mm.id }, { $inc: { kesBalance: 200_000 } });
+  mm.netCredits = round2(mm.netCredits + 200_000);
+  const a = await settlement.swapManually({ merchantId: mm.id, direction: 'KES_TO_USDC', amount: 1300 });
+  check('swap KES -> USDC', a.usdcAmount === 10 && !!a.txHash, JSON.stringify(a));
+  log('swap KES -> USDC', 1, 'completed', { txHash: a.txHash });
+  const b = await settlement.swapManually({ merchantId: mm.id, direction: 'USDC_TO_KES', amount: 4 });
+  check('swap USDC -> KES', b.kesAmount === 520 && !!b.txHash, JSON.stringify(b));
+  log('swap USDC -> KES', 1, 'completed', { txHash: b.txHash });
+
+  const before = (await Merchant.findById(mm.id).lean()).kesBalance;
+  inject.settle = 'timeout';
+  settlement.__setStellarTimeoutMs(1500);
+  let code = 'none';
+  try { await settlement.swapManually({ merchantId: mm.id, direction: 'KES_TO_USDC', amount: 260 }); } catch (e) { code = e.code; }
+  settlement.__setStellarTimeoutMs(Number(process.env.STELLAR_CALL_TIMEOUT_MS) || 25_000);
+  const after = (await Merchant.findById(mm.id).lean()).kesBalance;
+  check('silent swap is not refunded while it may still land', code === 'SWAP_UNCONFIRMED' && round2(before - after) === 260, `${code}, moved ${round2(before - after)}`);
+  log('swap + RPC TIMEOUT', 1, `handled: ${code}`);
+}
+
+// ── Automatic resolution ────────────────────────────────────────────────
+{
+  const runs = await Promise.all([settlement.resolveStuckEntries(), settlement.resolveStuckEntries()]);
+  const again = await settlement.resolveStuckEntries();
+  const left = await StellarLedgerEntry.countDocuments({ merchantId: { $in: merchants.map((m) => m.id) }, status: { $in: ['pending', 'unconfirmed'] } });
+  check('nothing left stuck', left === 0, `${left} left`);
+  check('landed payment completed, the 3 that never landed failed', runs[0].completed === 1 && runs[0].refunded === 3, JSON.stringify(runs));
+  check('resolving again changes nothing', again.completed + again.refunded === 0, JSON.stringify(again));
+  log('resolve stuck entries', 0, JSON.stringify(runs[0]));
+}
+
 // ── Invariants ──────────────────────────────────────────────────────────
 console.log('\nChecking invariants:');
 const hashes = [];
@@ -288,15 +369,19 @@ for (let i = 0; i < merchants.length; i++) {
   const completedRedemptions = entries.filter((e) => e.kind === 'redemption' && e.status === 'completed');
 
   // KES conservation: credits minus everything debited to Stellar (completed + unconfirmed stay debited).
-  const debitedKes = round2([...completedSplits, ...unconfirmedSplits].reduce((t, e) => t + e.kesAmount, 0));
+  const swaps = (dir) => entries.filter((e) => e.kind === 'manual_swap' && e.direction === dir && e.status === 'completed');
+  const total = (rows, field) => rows.reduce((t, e) => t + e[field], 0);
+  const debitedKes = round2(total([...completedSplits, ...unconfirmedSplits, ...swaps('KES_TO_USDC')], 'kesAmount') - total(swaps('USDC_TO_KES'), 'kesAmount'));
   const merchantNow = await Merchant.findById(mm.id).lean();
   check(`pilot ${i + 1} KES conserved`, Math.abs(merchantNow.kesBalance - round2(mm.netCredits - debitedKes)) < 0.01,
     `balance ${merchantNow.kesBalance} vs expected ${round2(mm.netCredits - debitedKes)}`);
 
   // USDC conservation against the chain.
-  const expectedUsdc = completedSplits.reduce((t, e) => t + e.usdcAmount, 0) - completedRedemptions.reduce((t, e) => t + e.usdcAmount, 0);
+  const expectedUsdc = total([...completedSplits, ...swaps('KES_TO_USDC')], 'usdcAmount') - total([...completedRedemptions, ...swaps('USDC_TO_KES')], 'usdcAmount');
   const chainUsdc = MODE === 'live' ? await realDeps.balance(mm.doc.stellarPublicKey) : await mockDeps.balance(mm.doc.stellarPublicKey);
   check(`pilot ${i + 1} on-chain USDC matches ledger`, Math.abs(chainUsdc - expectedUsdc) < 0.001, `chain ${chainUsdc} vs ledger ${expectedUsdc}`);
+
+  check(`pilot ${i + 1} recorded USDC balance matches chain`, Math.abs(merchantNow.usdcBalance - chainUsdc) < 0.001, `db ${merchantNow.usdcBalance} vs chain ${chainUsdc}`);
 
   // Receipt hashes recompute.
   for (const e of entries.filter((x) => x.status === 'completed')) {

@@ -83,7 +83,7 @@ export async function getAvailableBalance(merchantId, kesBalance) {
 // funds — every caller already handles that safely, with no refund path.
 // `allowTestAccounts` is only for internal, no-money-out movements (the
 // demo's KES->USDC swap).
-export async function debitAvailableBalance(merchantId, amount, { allowTestAccounts = false } = {}) {
+export async function debitAvailableBalance(merchantId, amount, { allowTestAccounts = false, session = null } = {}) {
   const held = await getRecentlyCreditedHold(merchantId);
   const testAccountGuard = allowTestAccounts ? {} : { isDemoMerchant: { $ne: true }, isAppReviewAccount: { $ne: true } };
   return Merchant.findOneAndUpdate(
@@ -96,6 +96,6 @@ export async function debitAvailableBalance(merchantId, amount, { allowTestAccou
       ...(payoutHoldHours() ? { $or: [{ payoutHoldUntil: null }, { payoutHoldUntil: { $lte: new Date() } }] } : {}),
     },
     { $inc: { kesBalance: -amount } },
-    { returnDocument: 'after' }
+    { returnDocument: 'after', session }
   );
 }
