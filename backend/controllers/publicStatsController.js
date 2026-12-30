@@ -1,12 +1,14 @@
 import Merchant from '../models/Merchant.js';
 import Transaction from '../models/Transaction.js';
 import { LIVE_DATA_CUTOFF } from '../config/liveDataCutoff.js';
-import { getShadowTotals } from '../services/stellarShadowService.js';
+import { getLatestShadowRecords, getShadowTotals } from '../services/stellarShadowService.js';
+import { getLiveKesToUsdcRate } from '../utils/rateEngine.js';
 
 // ── Public traction stats ─────────────────────────────────────────────────
-// Powers the public /traction page on the marketing site. Aggregate-only:
-// no merchant names, phone numbers, references or per-merchant figures ever
-// leave this endpoint.
+// Powers the public /traction page on the marketing site. No merchant
+// names, phone numbers, references or per-merchant figures ever leave this
+// endpoint. The only individual payments listed are ones already public on
+// Stellar, with just their hash, amount and time.
 //
 // Every transaction figure is clamped to LIVE_DATA_CUTOFF (same rule as the
 // admin Insights page) so pre-production sandbox traffic never counts, and
@@ -32,9 +34,12 @@ const USDC_VOL = {
   $ifNull: ['$usdcAmount', { $cond: [{ $eq: ['$currency', 'USDC'] }, '$amount', 0] }],
 };
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+// Short, because the page refreshes every 10 seconds. Visitors share one result,
+// so the database is queried at most once per window however many are watching.
+const CACHE_TTL_MS = 10 * 1000;
 let cache = null;
 let cacheExpiresAt = 0;
+let inFlight = null;
 
 // Demo and app-store review accounts run on simulated balances — never real
 // merchants, never real money. Excluded from every count below.
@@ -80,6 +85,8 @@ async function computeStats() {
     monthlyActiveAgg,
     stellarTestnet,
     payerIds,
+    latestOnStellar,
+    usdPerKes,
   ] = await Promise.all([
     Merchant.countDocuments({ ...REAL_MERCHANT, status: { $ne: 'locked' } }),
     Merchant.countDocuments({ ...REAL_MERCHANT, status: { $ne: 'locked' }, isVerified: true }),
@@ -138,6 +145,8 @@ async function computeStats() {
       { $match: { ...paymentMatch(LIVE_DATA_CUTOFF), type: { $in: COLLECTION_TYPES } } },
       { $group: { _id: '$sender.id' } },
     ]),
+    getLatestShadowRecords(testMerchantIds),
+    getLiveKesToUsdcRate(),
   ]);
 
   const activeByMonth = new Map(monthlyActiveAgg.map((r) => [r._id, r.activeMerchants]));
@@ -156,6 +165,7 @@ async function computeStats() {
 
   return {
     currency: 'KES',
+    kesPerUsd: Number((1 / usdPerKes).toFixed(2)),
     liveSince: LIVE_DATA_CUTOFF.toISOString(),
     generatedAt: now.toISOString(),
     merchants: {
@@ -181,21 +191,23 @@ async function computeStats() {
         : null,
     },
     // Testnet copies of payments already counted above — never added to any total.
-    stellarTestnet: { ...stellarTestnet, totalCollections: lifetimeAgg[0]?.collections || 0 },
+    stellarTestnet: { ...stellarTestnet, totalCollections: lifetimeAgg[0]?.collections || 0, latest: latestOnStellar },
     monthly,
   };
 }
 
 // @desc    Aggregate, anonymised platform traction stats
 // @route   GET /api/public/stats
-// @access  Public (cached 5 min)
+// @access  Public (cached 10 s)
 export const getPublicStats = async (req, res) => {
   try {
     if (!cache || Date.now() > cacheExpiresAt) {
-      cache = await computeStats();
-      cacheExpiresAt = Date.now() + CACHE_TTL_MS;
+      inFlight ??= computeStats()
+        .then((stats) => { cache = stats; cacheExpiresAt = Date.now() + CACHE_TTL_MS; })
+        .finally(() => { inFlight = null; });
+      await inFlight;
     }
-    res.set('Cache-Control', 'public, max-age=300');
+    res.set('Cache-Control', 'public, max-age=5');
     res.json(cache);
   } catch (err) {
     console.error(JSON.stringify({ event: 'public_stats_error', error: err.message }));

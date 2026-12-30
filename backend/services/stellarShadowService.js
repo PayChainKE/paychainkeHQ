@@ -177,6 +177,18 @@ export async function runShadowSweep({ limit = BATCH } = {}) {
   }
 }
 
+/**
+ * The most recent confirmed copies, for the public ledger on the traction page.
+ * Returns only what is already public on Stellar: no merchant, payer or reference.
+ */
+export async function getLatestShadowRecords(excludeMerchantIds = [], limit = 12) {
+  const rows = await StellarShadowRecord.find({
+    status: 'completed', stellarTxHash: { $type: 'string', $ne: '' },
+    paidAt: { $gte: LIVE_DATA_CUTOFF }, merchantId: { $nin: excludeMerchantIds },
+  }).sort({ updatedAt: -1 }).limit(limit).select('kesAmount usdcAmount stellarTxHash updatedAt -_id').lean();
+  return rows.map((r) => ({ hash: r.stellarTxHash, kes: r.kesAmount, usdc: r.usdcAmount, recordedAt: r.updatedAt.toISOString() }));
+}
+
 /** Confirmed copies only: aggregate figures for the public traction page. */
 export async function getShadowTotals(excludeMerchantIds = []) {
   const [row] = await StellarShadowRecord.aggregate([

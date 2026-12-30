@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
 } from 'recharts';
-import { Activity, ArrowDownLeft, ArrowUpRight, BadgeCheck, Building2, Globe2, RefreshCw, ShieldCheck, Users } from 'lucide-react';
+import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import api from '@/lib/api';
@@ -11,57 +11,86 @@ import api from '@/lib/api';
 /*
   Traction.tsx — public, live platform metrics.
   Every figure comes from GET /api/public/stats, which aggregates real
-  completed transactions since the platform went live. Nothing on this page
-  is hard-coded: if the API is down the page says so instead of showing
-  placeholder numbers.
+  completed transactions since the platform went live, and is re-read every
+  10 seconds. Nothing on this page is hard-coded or simulated: numbers only
+  move when a payment happens, and if the API is down the page says so.
 */
 
+const REFRESH_MS = 10 * 1000;
+
 type MonthRow = { month: string; volume: number; count: number; activeMerchants: number };
+type LedgerRow = { hash: string; kes: number; usdc: number; recordedAt: string };
 type Stats = {
-  currency: string;
   liveSince: string;
   generatedAt: string;
+  kesPerUsd?: number; // this and `latest` are absent until the matching backend is deployed
   merchants: { registered: number; verified: number; activeLast30Days: number; stellarWallets: number };
   lifetime: {
     paymentVolume: number; collected: number; paidOut: number; transactions: number;
-    customersServed?: number; // absent until the matching backend is deployed
-    usdcConversions: number; usdcConverted: number;
+    customersServed?: number; usdcConversions: number;
   };
   last30Days: { paymentVolume: number; transactions: number; volumeGrowthPct: number | null };
-  // Absent until the backend with shadow mode is deployed.
-  stellarTestnet?: { paymentsRecorded: number; totalCollections: number; kesValue: number; merchants: number };
+  stellarTestnet?: {
+    paymentsRecorded: number; totalCollections: number; kesValue: number; merchants: number; latest?: LedgerRow[];
+  };
   monthly: MonthRow[];
 };
 
-const BAR = '#059669'; // emerald-600: >=3:1 against white for non-text marks
+const INK = 'text-[#0b2a1f] dark:text-white';
+const SOFT = 'text-[#52645c] dark:text-slate-400';
+const RULE = 'border-[#d9ddd3] dark:border-slate-800';
+const LINK = 'font-medium text-emerald-800 underline decoration-emerald-800/30 underline-offset-4 hover:decoration-emerald-800 dark:text-emerald-400';
 
-const kes = (n: number) => `KES ${n.toLocaleString('en-KE')}`;
-const compactKes = (n: number) =>
-  `KES ${new Intl.NumberFormat('en-KE', { notation: 'compact', maximumFractionDigits: 1 }).format(n)}`;
+const num = (n: number) => Math.round(n).toLocaleString('en-KE');
+const kes = (n: number) => `KES ${num(n)}`;
+const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+const compact = (n: number) => new Intl.NumberFormat('en-KE', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 const monthLabel = (m: string) =>
   new Date(`${m}-01T00:00:00`).toLocaleDateString('en-KE', { month: 'short', year: '2-digit' });
 const fullDate = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-KE', { day: 'numeric', month: 'long', year: 'numeric' });
+  new Date(iso).toLocaleDateString('en-KE', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Nairobi' });
+const clock = (iso: string) =>
+  new Date(iso).toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'Africa/Nairobi' });
+const ago = (iso: string, now: number) => {
+  const s = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} hr ago`;
+  return new Date(iso).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', timeZone: 'Africa/Nairobi' });
+};
 
-function StatTile({ icon: Icon, label, value, sub }: { icon: React.ElementType; label: string; value: string; sub?: string }) {
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex items-center gap-2 text-sm font-medium text-slate-500 dark:text-slate-400">
-        <Icon className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden />
-        {label}
-      </div>
-      <div className="mt-3 text-3xl font-semibold tracking-tight text-slate-900 tabular-nums dark:text-white">{value}</div>
-      {sub && <div className="mt-1 text-sm text-slate-500 dark:text-slate-400">{sub}</div>}
-    </div>
-  );
+/** Rolls from the last real value to the new real value when it changes. */
+function Figure({ value, format }: { value: number; format: (n: number) => string }) {
+  const [shown, setShown] = useState(value);
+  const from = useRef(value);
+  useEffect(() => {
+    const start = from.current;
+    if (start === value) return;
+    if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      from.current = value;
+      setShown(value);
+      return;
+    }
+    const t0 = performance.now();
+    let id = 0;
+    const step = (t: number) => {
+      const p = Math.min(1, Math.max(0, (t - t0) / 900));
+      from.current = p === 1 ? value : start + (value - start) * (1 - (1 - p) ** 3);
+      setShown(from.current);
+      if (p < 1) id = requestAnimationFrame(step);
+    };
+    id = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(id);
+  }, [value]);
+  return <>{format(shown)}</>;
 }
 
-function ChartCard({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
+function Stat({ label, value, format = num, note }: { label: string; value: number; format?: (n: number) => string; note?: string }) {
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <h3 className="text-base font-semibold text-slate-900 dark:text-white">{title}</h3>
-      <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">{subtitle}</p>
-      <div className="h-64">{children}</div>
+    <div className={`border-t pt-4 ${RULE}`}>
+      <dt className={`text-sm ${SOFT}`}>{label}</dt>
+      <dd className={`mt-2 text-3xl font-semibold tracking-tight tabular-nums ${INK}`}><Figure value={value} format={format} /></dd>
+      {note && <dd className={`mt-1 text-sm ${SOFT}`}>{note}</dd>}
     </div>
   );
 }
@@ -69,84 +98,165 @@ function ChartCard({ title, subtitle, children }: { title: string; subtitle: str
 function ChartTooltip({ active, payload, label, format }: any) {
   if (!active || !payload?.length) return null;
   return (
-    <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm shadow-md dark:border-slate-700 dark:bg-slate-800">
-      <div className="font-medium text-slate-900 dark:text-white">{monthLabel(label)}</div>
-      <div className="text-slate-600 tabular-nums dark:text-slate-300">{format(payload[0].value)}</div>
+    <div className={`rounded-md border bg-white px-3 py-2 text-sm dark:bg-slate-900 ${RULE}`}>
+      <div className={`font-medium ${INK}`}>{monthLabel(label)}</div>
+      <div className={`tabular-nums ${SOFT}`}>{format(payload[0].value)}</div>
     </div>
   );
 }
 
-const axisProps = { tick: { fill: '#64748b', fontSize: 12 }, axisLine: false, tickLine: false } as const;
+function MonthlyChart({ title, data, dataKey, format, tick, yWidth }: {
+  title: string; data: MonthRow[]; dataKey: 'volume' | 'activeMerchants'; format: (n: number) => string; tick: (n: number) => string; yWidth: number;
+}) {
+  const axis = { tick: { fill: '#64748b', fontSize: 12 }, axisLine: false, tickLine: false } as const;
+  return (
+    <figure>
+      <figcaption className={`text-sm font-medium ${INK}`}>{title}</figcaption>
+      <div className="mt-4 h-60">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={data} margin={{ top: 8, right: 0, left: 0, bottom: 0 }}>
+            <CartesianGrid vertical={false} stroke="#94a3b8" strokeOpacity={0.25} />
+            <XAxis dataKey="month" tickFormatter={monthLabel} {...axis} />
+            <YAxis width={yWidth} allowDecimals={false} tickFormatter={tick} {...axis} />
+            <Tooltip cursor={{ fill: 'rgba(100,116,139,0.08)' }} content={<ChartTooltip format={format} />} />
+            <Bar dataKey={dataKey} fill="#059669" radius={[3, 3, 0, 0]} maxBarSize={44} isAnimationActive={false} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </figure>
+  );
+}
+
+function StellarLedger({ data, now }: { data: NonNullable<Stats['stellarTestnet']>; now: number }) {
+  const rows = data.latest ?? [];
+  // Highlight rows that arrive while the page is open, not the first load.
+  const seen = useRef<Set<string> | null>(null);
+  const isNew = (hash: string) => seen.current !== null && !seen.current.has(hash);
+  useEffect(() => { seen.current = new Set([...(seen.current ?? []), ...rows.map((r) => r.hash)]); }, [rows]);
+
+  return (
+    <section aria-labelledby="stellar" className="mt-20">
+      <div className="grid gap-x-12 gap-y-6 lg:grid-cols-3">
+        <div>
+          <h2 id="stellar" className={`text-2xl font-semibold tracking-tight ${INK}`}>Payments on Stellar</h2>
+          <p className={`mt-3 text-sm leading-relaxed ${SOFT}`}>
+            Real customer payments, settled in KES and already counted above. Each has a matching record on the
+            Stellar test network, using test USDC with no cash value. Open any hash to check it yourself.
+          </p>
+          <dl className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-1">
+            <Stat label="Payments recorded" value={data.paymentsRecorded} note={`of ${num(data.totalCollections)} customer payments`} />
+            <Stat label="Value of those payments" value={data.kesValue} format={kes} note={`${num(data.merchants)} ${data.merchants === 1 ? 'merchant' : 'merchants'}`} />
+          </dl>
+        </div>
+
+        <div className={`min-w-0 self-start overflow-x-auto rounded-lg border bg-white lg:col-span-2 dark:bg-slate-900 ${RULE}`}>
+          {rows.length === 0 ? (
+            <p className={`p-8 text-sm ${SOFT}`}>
+              No payments listed yet. New ones appear here once Stellar confirms them.
+            </p>
+          ) : (
+            <table className="w-full text-sm">
+              <caption className="sr-only">Latest payments recorded on the Stellar test network</caption>
+              <thead>
+                <tr className={`border-b text-left ${RULE} ${SOFT}`}>
+                  <th scope="col" className="px-3 py-3 font-medium sm:px-6">Stellar hash</th>
+                  <th scope="col" className="px-3 py-3 text-right font-medium sm:px-6">Amount</th>
+                  <th scope="col" className="hidden px-6 py-3 text-right font-medium sm:table-cell">Test USDC</th>
+                  <th scope="col" className="px-3 py-3 text-right font-medium sm:px-6">Recorded</th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {rows.map((r) => (
+                  <tr key={r.hash} className={`border-b last:border-0 ${RULE} ${isNew(r.hash) ? 'motion-safe:animate-in motion-safe:fade-in motion-safe:duration-700' : ''}`}>
+                    <td className="px-3 py-3 sm:px-6">
+                      <a
+                        href={`https://stellar.expert/explorer/testnet/tx/${r.hash}`}
+                        target="_blank" rel="noopener noreferrer" title={r.hash}
+                        className="inline-flex items-center gap-1 whitespace-nowrap font-[ui-monospace,SFMono-Regular,Menlo,Consolas,monospace] text-xs sm:text-[13px] text-emerald-800 hover:underline dark:text-emerald-400"
+                      >
+                        {r.hash.slice(0, 6)}…{r.hash.slice(-6)}
+                        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
+                        <span className="sr-only">(opens Stellar Expert)</span>
+                      </a>
+                    </td>
+                    <td className={`whitespace-nowrap px-3 py-3 text-right font-medium sm:px-6 ${INK}`}>KES {r.kes.toLocaleString('en-KE', { maximumFractionDigits: 2 })}</td>
+                    <td className={`hidden px-6 py-3 text-right sm:table-cell ${SOFT}`}>{r.usdc.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                    <td className={`whitespace-nowrap px-3 py-3 text-right sm:px-6 ${SOFT}`}>{ago(r.recordedAt, now)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
 
 export default function Traction(): JSX.Element {
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [now, setNow] = useState(() => Date.now());
+  const busy = useRef(false);
 
-  const load = () => {
-    setLoading(true);
-    api.get('/api/public/stats')
+  const load = useCallback(() => {
+    if (busy.current) return;
+    busy.current = true;
+    api.get('/api/public/stats', { timeout: 30000 })
       .then((r) => { setStats(r.data); setError(false); })
       .catch(() => setError(true))
-      .finally(() => setLoading(false));
-  };
+      .finally(() => { busy.current = false; setNow(Date.now()); });
+  }, []);
 
   useEffect(() => {
     document.title = 'Traction — PayChain live platform metrics';
     load();
-    const id = window.setInterval(load, 5 * 60 * 1000);
-    return () => window.clearInterval(id);
-  }, []);
+    // Don't poll from background tabs; catch up when the visitor returns.
+    const refresh = window.setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
+    const tick = window.setInterval(() => { if (!document.hidden) setNow(Date.now()); }, 1000);
+    const onShow = () => { if (!document.hidden) load(); };
+    document.addEventListener('visibilitychange', onShow);
+    return () => {
+      window.clearInterval(refresh);
+      window.clearInterval(tick);
+      document.removeEventListener('visibilitychange', onShow);
+    };
+  }, [load]);
 
-  const monthly = useMemo(() => stats?.monthly ?? [], [stats]);
+  const rate = stats?.kesPerUsd;
+  const volume = stats?.lifetime.paymentVolume ?? 0;
   const growth = stats?.last30Days.volumeGrowthPct;
-  const hasCustomers = !!stats?.lifetime.customersServed;
-  const activeTile = stats && (
-    <StatTile icon={BadgeCheck} label="Active merchants (30 days)" value={stats.merchants.activeLast30Days.toLocaleString('en-KE')} sub="Transacted in the last 30 days" />
-  );
+  const inUsd = (n: number) => (rate ? `About ${usd(n / rate)}` : undefined);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
+    <div className="min-h-screen bg-[#f7f6f1] dark:bg-slate-950">
       <Navbar />
 
-      <main className="mx-auto max-w-6xl px-4 pb-20 pt-28 sm:px-6">
-        {/* Header */}
-        <header className="max-w-3xl">
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
-            <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60 motion-reduce:hidden" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-            </span>
-            Live data
+      <main className="mx-auto max-w-6xl px-5 pb-24 pt-28 sm:px-6 sm:pt-32">
+        <header className="flex flex-wrap items-end justify-between gap-x-12 gap-y-4">
+          <div className="max-w-2xl">
+            <h1 className={`text-4xl font-semibold tracking-tight sm:text-5xl ${INK}`}>PayChain traction</h1>
+            <p className={`mt-4 text-lg leading-relaxed ${SOFT}`}>
+              What Kenyan merchants have collected and paid out through PayChain, counted from completed payments.
+            </p>
           </div>
-          <h1 className="mt-4 text-4xl font-semibold tracking-tight text-slate-900 sm:text-5xl dark:text-white">
-            PayChain traction
-          </h1>
-          <p className="mt-4 text-lg text-slate-600 dark:text-slate-300">
-            Real, verifiable numbers from the PayChain platform — Kenyan merchants collecting via NCBA virtual
-            accounts and M-PESA, and paying out over PesaLink. Updated automatically.
-          </p>
           {stats && (
-            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
-              Live since {fullDate(stats.liveSince)} · Last updated{' '}
-              {new Date(stats.generatedAt).toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' })} EAT
+            <p className={`text-sm tabular-nums ${SOFT}`}>
+              {error ? 'Reconnecting. Last updated' : 'Updated'} {clock(stats.generatedAt)} EAT
             </p>
           )}
         </header>
 
-        {/* States */}
-        {loading && !stats && (
-          <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-busy="true">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="h-32 animate-pulse rounded-2xl bg-slate-200 dark:bg-slate-800" />
-            ))}
+        {!stats && !error && (
+          <div className="mt-12" aria-busy="true" aria-label="Loading live figures">
+            <div className="h-64 animate-pulse rounded-lg bg-[#e6e6dd] dark:bg-slate-800" />
           </div>
         )}
 
         {error && !stats && (
-          <div className="mt-12 rounded-2xl border border-slate-200 bg-white p-8 text-center dark:border-slate-800 dark:bg-slate-900">
-            <p className="text-slate-700 dark:text-slate-200">Live stats are temporarily unavailable.</p>
-            <button onClick={load} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">
+          <div className={`mt-12 border-y py-10 ${RULE}`}>
+            <p className={INK}>Live figures are temporarily unavailable.</p>
+            <button onClick={load} className="mt-4 inline-flex items-center gap-2 rounded-md bg-emerald-800 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-900">
               <RefreshCw className="h-4 w-4" aria-hidden /> Try again
             </button>
           </div>
@@ -154,104 +264,80 @@ export default function Traction(): JSX.Element {
 
         {stats && (
           <>
-            {/* Headline metrics */}
-            <section aria-labelledby="headline" className="mt-12">
-              <h2 id="headline" className="sr-only">Headline metrics</h2>
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <StatTile icon={Activity} label="Payment volume processed" value={compactKes(stats.lifetime.paymentVolume)} sub={kes(stats.lifetime.paymentVolume)} />
-                <StatTile icon={ArrowDownLeft} label="Transactions" value={stats.lifetime.transactions.toLocaleString('en-KE')} sub="Completed collections & payouts" />
-                <StatTile icon={Building2} label="Registered merchants" value={stats.merchants.registered.toLocaleString('en-KE')} sub={`${stats.merchants.verified.toLocaleString('en-KE')} KYC-verified`} />
-                {hasCustomers ? (
-                  <StatTile icon={Users} label="Customers served" value={stats.lifetime.customersServed!.toLocaleString('en-KE')} sub="Unique customers who paid a merchant" />
-                ) : activeTile}
-              </div>
-            </section>
-
-            {/* Secondary metrics */}
-            <section aria-labelledby="secondary" className="mt-4">
-              <h2 id="secondary" className="sr-only">Last 30 days and Stellar</h2>
-              <div className={`grid gap-4 sm:grid-cols-2 ${hasCustomers ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
-                {hasCustomers && activeTile}
-                <StatTile
-                  icon={ArrowUpRight}
-                  label="Volume, last 30 days"
-                  value={compactKes(stats.last30Days.paymentVolume)}
-                  sub={growth == null ? `${stats.last30Days.transactions.toLocaleString('en-KE')} transactions` : `${growth >= 0 ? '+' : ''}${growth}% vs previous 30 days`}
-                />
-                <StatTile icon={ArrowDownLeft} label="Collected from customers" value={compactKes(stats.lifetime.collected)} sub="NCBA & M-PESA inbound" />
-                <StatTile icon={ArrowUpRight} label="Paid out for merchants" value={compactKes(stats.lifetime.paidOut)} sub="PesaLink, B2C & bulk pay" />
-                <StatTile icon={Globe2} label="Stellar wallets" value={stats.merchants.stellarWallets.toLocaleString('en-KE')} sub={`${stats.lifetime.usdcConversions.toLocaleString('en-KE')} KES→USDC conversions`} />
-              </div>
-            </section>
-
-            {/* Real payments also copied to Stellar testnet. Not extra volume. */}
-            {!!stats.stellarTestnet?.paymentsRecorded && (
-              <section aria-labelledby="stellar" className="mt-12">
-                <div className="flex flex-wrap items-center gap-3">
-                  <h2 id="stellar" className="text-xl font-semibold text-slate-900 dark:text-white">Also recorded on Stellar</h2>
-                  <span className="rounded-full border border-slate-300 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300">Testnet</span>
-                </div>
-                <p className="mt-2 max-w-3xl text-sm text-slate-600 dark:text-slate-300">
-                  These are real customer payments, settled in KES and already counted above. Each one also has a
-                  matching transaction on the Stellar test network, using test USDC with no cash value.
+            <section aria-label="Totals since launch" className="mt-12 rounded-lg bg-[#0b2a1f] text-white">
+              <div className="p-6 sm:p-10">
+                <p className="text-sm text-emerald-100/80">Payment volume processed since {fullDate(stats.liveSince)}</p>
+                <p className="mt-3 text-5xl font-semibold tracking-tight tabular-nums sm:text-7xl">
+                  {rate ? <Figure value={volume / rate} format={usd} /> : <Figure value={volume} format={kes} />}
                 </p>
-                <div className="mt-4 grid gap-4 sm:grid-cols-3">
-                  <StatTile icon={Globe2} label="Payments recorded" value={stats.stellarTestnet.paymentsRecorded.toLocaleString('en-KE')} sub={`of ${stats.stellarTestnet.totalCollections.toLocaleString('en-KE')} customer payments`} />
-                  <StatTile icon={Activity} label="KES value of those payments" value={compactKes(stats.stellarTestnet.kesValue)} sub="Included in the volume above" />
-                  <StatTile icon={Building2} label="Merchants included" value={stats.stellarTestnet.merchants.toLocaleString('en-KE')} />
-                </div>
-              </section>
-            )}
+                {rate && (
+                  <p className="mt-3 text-lg tabular-nums text-emerald-100/90">
+                    <Figure value={volume} format={kes} />
+                    <span className="block text-sm text-emerald-100/70 sm:ml-3 sm:inline">Dollar value estimated at KES {rate} to $1</span>
+                  </p>
+                )}
+              </div>
+              <dl className="grid border-t border-white/15 sm:grid-cols-3">
+                {[
+                  { label: 'Transactions', value: stats.lifetime.transactions, note: 'Completed collections and payouts' },
+                  { label: 'Registered merchants', value: stats.merchants.registered, note: `${num(stats.merchants.verified)} verified` },
+                  stats.lifetime.customersServed
+                    ? { label: 'Customers served', value: stats.lifetime.customersServed, note: 'Each customer counted once' }
+                    : { label: 'Active merchants', value: stats.merchants.activeLast30Days, note: 'In the last 30 days' },
+                ].map((s) => (
+                  <div key={s.label} className="border-b border-white/15 p-6 last:border-0 sm:border-b-0 sm:border-r sm:px-10 sm:py-8">
+                    <dt className="text-sm text-emerald-100/80">{s.label}</dt>
+                    <dd className="mt-2 text-4xl font-semibold tracking-tight tabular-nums"><Figure value={s.value} format={num} /></dd>
+                    <dd className="mt-1 text-sm text-emerald-100/70">{s.note}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
 
-            {/* Charts */}
-            {monthly.length > 0 && (
-              <section aria-labelledby="trends" className="mt-12">
-                <h2 id="trends" className="text-xl font-semibold text-slate-900 dark:text-white">Monthly trend</h2>
-                <div className="mt-4 grid gap-4 lg:grid-cols-2">
-                  <ChartCard title="Payment volume" subtitle="KES processed per month">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={monthly} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                        <CartesianGrid vertical={false} stroke="#e2e8f0" strokeOpacity={0.6} />
-                        <XAxis dataKey="month" tickFormatter={monthLabel} {...axisProps} />
-                        <YAxis width={70} tickFormatter={(v) => new Intl.NumberFormat('en-KE', { notation: 'compact' }).format(v)} {...axisProps} />
-                        <Tooltip cursor={{ fill: 'rgba(100,116,139,0.08)' }} content={<ChartTooltip format={kes} />} />
-                        <Bar dataKey="volume" fill={BAR} radius={[4, 4, 0, 0]} maxBarSize={48} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </ChartCard>
-                  <ChartCard title="Active merchants" subtitle="Merchants with at least one completed transaction">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={monthly} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                        <CartesianGrid vertical={false} stroke="#e2e8f0" strokeOpacity={0.6} />
-                        <XAxis dataKey="month" tickFormatter={monthLabel} {...axisProps} />
-                        <YAxis width={40} allowDecimals={false} {...axisProps} />
-                        <Tooltip cursor={{ fill: 'rgba(100,116,139,0.08)' }} content={<ChartTooltip format={(v: number) => `${v} merchants`} />} />
-                        <Bar dataKey="activeMerchants" fill={BAR} radius={[4, 4, 0, 0]} maxBarSize={48} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </ChartCard>
-                </div>
+            <section aria-label="More figures" className="mt-12">
+              <dl className="grid gap-x-8 gap-y-10 sm:grid-cols-2 lg:grid-cols-4">
+                <Stat label="Collected from customers" value={stats.lifetime.collected} format={kes} note={inUsd(stats.lifetime.collected)} />
+                <Stat label="Paid out for merchants" value={stats.lifetime.paidOut} format={kes} note={inUsd(stats.lifetime.paidOut)} />
+                <Stat
+                  label="Volume, last 30 days" value={stats.last30Days.paymentVolume} format={kes}
+                  note={growth == null ? `${num(stats.last30Days.transactions)} transactions` : `${growth >= 0 ? '+' : ''}${growth}% on the previous 30 days`}
+                />
+                {stats.lifetime.customersServed ? (
+                  <Stat label="Active merchants" value={stats.merchants.activeLast30Days} note="Transacted in the last 30 days" />
+                ) : (
+                  <Stat label="Stellar wallets" value={stats.merchants.stellarWallets} note={`${num(stats.lifetime.usdcConversions)} KES to USDC conversions`} />
+                )}
+              </dl>
+            </section>
 
-                {/* Table view */}
-                <details className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                  <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">View monthly data as a table</summary>
+            {!!stats.stellarTestnet?.paymentsRecorded && <StellarLedger data={stats.stellarTestnet} now={now} />}
+
+            {stats.monthly.length > 0 && (
+              <section aria-labelledby="trends" className="mt-20">
+                <h2 id="trends" className={`text-2xl font-semibold tracking-tight ${INK}`}>Month by month</h2>
+                <div className="mt-8 grid gap-12 lg:grid-cols-2">
+                  <MonthlyChart title="Payment volume (KES)" data={stats.monthly} dataKey="volume" format={kes} tick={compact} yWidth={52} />
+                  <MonthlyChart title="Merchants with a completed payment" data={stats.monthly} dataKey="activeMerchants" format={(v) => `${num(v)} ${v === 1 ? 'merchant' : 'merchants'}`} tick={num} yWidth={40} />
+                </div>
+                <details className={`mt-8 border-y py-4 ${RULE}`}>
+                  <summary className={`cursor-pointer text-sm font-medium ${INK}`}>See the monthly figures as a table</summary>
                   <div className="mt-4 overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
-                        <tr className="border-b border-slate-200 text-left text-slate-500 dark:border-slate-700">
+                        <tr className={`border-b text-left ${RULE} ${SOFT}`}>
                           <th className="py-2 pr-4 font-medium">Month</th>
                           <th className="py-2 pr-4 text-right font-medium">Volume (KES)</th>
                           <th className="py-2 pr-4 text-right font-medium">Transactions</th>
                           <th className="py-2 text-right font-medium">Active merchants</th>
                         </tr>
                       </thead>
-                      <tbody className="tabular-nums text-slate-800 dark:text-slate-200">
-                        {monthly.map((m) => (
-                          <tr key={m.month} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
+                      <tbody className={`tabular-nums ${INK}`}>
+                        {stats.monthly.map((m) => (
+                          <tr key={m.month} className={`border-b last:border-0 ${RULE}`}>
                             <td className="py-2 pr-4">{monthLabel(m.month)}</td>
-                            <td className="py-2 pr-4 text-right">{m.volume.toLocaleString('en-KE')}</td>
-                            <td className="py-2 pr-4 text-right">{m.count.toLocaleString('en-KE')}</td>
-                            <td className="py-2 text-right">{m.activeMerchants}</td>
+                            <td className="py-2 pr-4 text-right">{num(m.volume)}</td>
+                            <td className="py-2 pr-4 text-right">{num(m.count)}</td>
+                            <td className="py-2 text-right">{num(m.activeMerchants)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -261,38 +347,24 @@ export default function Traction(): JSX.Element {
               </section>
             )}
 
-            {/* Methodology */}
-            <section aria-labelledby="method" className="mt-12 grid gap-6 rounded-2xl border border-slate-200 bg-white p-8 lg:grid-cols-3 dark:border-slate-800 dark:bg-slate-900">
-              <div className="lg:col-span-1">
-                <ShieldCheck className="h-6 w-6 text-emerald-600 dark:text-emerald-400" aria-hidden />
-                <h2 id="method" className="mt-3 text-xl font-semibold text-slate-900 dark:text-white">How we count</h2>
-                <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-                  We'd rather show a smaller number you can trust than a big one you can't.
-                </p>
-              </div>
-              <ul className="space-y-3 text-sm text-slate-600 lg:col-span-2 dark:text-slate-300">
-                <li><strong className="text-slate-900 dark:text-white">Only completed money movement.</strong> Pending and failed transactions are excluded.</li>
-                <li><strong className="text-slate-900 dark:text-white">No double counting.</strong> Volume is customer collections plus merchant payouts. Internal legs — settlements, FX swaps and top-ups — are not added on top.</li>
-                {hasCustomers && (
-                  <li><strong className="text-slate-900 dark:text-white">Each customer counts once.</strong> Customers served is the number of different payers, however many times they paid. Payments with no identifiable payer are left out.</li>
+            <section aria-labelledby="method" className="mt-20 grid gap-x-12 gap-y-6 lg:grid-cols-3">
+              <h2 id="method" className={`text-2xl font-semibold tracking-tight ${INK}`}>How we count</h2>
+              <ul className={`space-y-4 text-sm leading-relaxed lg:col-span-2 ${SOFT}`}>
+                <li><strong className={INK}>Completed payments only.</strong> Pending and failed transactions are left out, and so is everything before {fullDate(stats.liveSince)}, when we were testing.</li>
+                <li><strong className={INK}>Nothing counted twice.</strong> Volume is customer collections plus merchant payouts. Settlements, currency swaps and top-ups are not added on top.</li>
+                {!!stats.lifetime.customersServed && (
+                  <li><strong className={INK}>One customer, one count.</strong> However many times someone pays, they count once. Payments with no identifiable payer are left out.</li>
                 )}
                 {!!stats.stellarTestnet?.paymentsRecorded && (
-                  <li><strong className="text-slate-900 dark:text-white">Stellar records are copies.</strong> They run on testnet and add nothing to volume or transaction counts.</li>
+                  <li><strong className={INK}>Stellar records are copies.</strong> They run on the test network and add nothing to volume or transaction counts.</li>
                 )}
-                <li><strong className="text-slate-900 dark:text-white">Production only.</strong> Everything before {fullDate(stats.liveSince)} was pre-launch testing and is excluded.</li>
-                <li><strong className="text-slate-900 dark:text-white">Anonymised.</strong> Figures are aggregates; no merchant or customer data is published.</li>
+                <li><strong className={INK}>No names.</strong> We never publish who paid or who was paid.{!!stats.stellarTestnet?.paymentsRecorded && ' Stellar records show only the amount, time and wallet addresses.'}</li>
               </ul>
             </section>
 
-            <div className="mt-12 flex flex-col items-start justify-between gap-4 rounded-2xl bg-slate-900 p-8 sm:flex-row sm:items-center dark:bg-emerald-950">
-              <div>
-                <h2 className="text-xl font-semibold text-white">Want to see PayChain in action?</h2>
-                <p className="mt-1 text-sm text-slate-300">Partners, investors and grant reviewers — we're happy to walk you through the platform.</p>
-              </div>
-              <Link to="/book-demo" className="rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-600">
-                Book a demo
-              </Link>
-            </div>
+            <p className={`mt-20 border-t pt-8 text-lg ${RULE} ${INK}`}>
+              Investor, partner or grant reviewer? <Link to="/book-demo" className={LINK}>Book a walk-through</Link> and we'll show you the platform.
+            </p>
           </>
         )}
       </main>
