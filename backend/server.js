@@ -302,7 +302,7 @@ app.use('/api/v1/developer', developerPublicRoutes);
 // design (a browser on that page never has an API key), scoped entirely by
 // the unguessable session id in the path. See publicCheckoutRoutes.js.
 app.use('/api/public/checkout', publicCheckoutRoutes);
-// Aggregate, anonymised platform metrics for the marketing site's /traction page.
+// Aggregate, anonymised platform metrics for the marketing site's private /traction page.
 app.use('/api/public/stats', publicStatsRoutes);
 app.use('/api/v1', ncbaRoutes);
 

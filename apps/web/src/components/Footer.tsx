@@ -56,7 +56,6 @@ const Footer: React.FC = () => {
             <ul className="space-y-2 text-sm">
               <li><Link to="/" className="hover:text-emerald-400 transition-colors">Home</Link></li>
               <li><Link to="/about" className="hover:text-emerald-400 transition-colors">Who We Are</Link></li>
-              <li><Link to="/traction" className="hover:text-emerald-400 transition-colors">Traction</Link></li>
               <li><Link to="/faq" className="hover:text-emerald-400 transition-colors">FAQs</Link></li>
               <li><Link to="/blog" className="hover:text-emerald-400 transition-colors">Blog</Link></li>
               <li><Link to="/contact" className="hover:text-emerald-400 transition-colors">Contact Us</Link></li>

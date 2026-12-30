@@ -6,10 +6,12 @@ import {
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
+import Seo from '@/components/Seo';
 import api from '@/lib/api';
 
 /*
-  Traction.tsx — public, live platform metrics.
+  Traction.tsx — private, live platform metrics. The server only sends the
+  figures to someone with the access code (TRACTION_ACCESS_KEY).
   Every figure comes from GET /api/public/stats, which aggregates real
   completed transactions since the platform went live, and is re-read every
   10 seconds. Nothing on this page is hard-coded or simulated: numbers only
@@ -17,6 +19,7 @@ import api from '@/lib/api';
 */
 
 const REFRESH_MS = 10 * 1000;
+const KEY_STORE = 'traction-access'; // this tab only; forgotten when it closes
 
 type MonthRow = { month: string; volume: number; count: number; activeMerchants: number };
 type LedgerRow = { hash: string; kes: number; usdc: number; recordedAt: string };
@@ -195,23 +198,47 @@ function StellarLedger({ data, now }: { data: NonNullable<Stats['stellarTestnet'
   );
 }
 
+function AccessForm({ rejected, busy, onSubmit }: { rejected: boolean; busy: boolean; onSubmit: (code: string) => void }) {
+  const [code, setCode] = useState('');
+  return (
+    <form className="max-w-sm" onSubmit={(e) => { e.preventDefault(); if (code.trim()) onSubmit(code.trim()); }}>
+      <h1 className={`text-3xl font-semibold tracking-tight ${INK}`}>This page is private</h1>
+      <label htmlFor="access-code" className={`mt-6 block text-sm ${SOFT}`}>Access code</label>
+      <input
+        id="access-code" type="password" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)}
+        aria-invalid={rejected} aria-describedby={rejected ? 'access-error' : undefined}
+        className={`mt-2 w-full rounded-md border bg-white px-3 py-2.5 outline-none focus:ring-2 focus:ring-emerald-700 dark:bg-slate-900 ${RULE} ${INK}`}
+      />
+      {rejected && <p id="access-error" role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">That code didn't work. Check it and try again.</p>}
+      <button type="submit" disabled={busy} className="mt-4 rounded-md bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-60">
+        {busy ? 'Checking…' : 'Open'}
+      </button>
+    </form>
+  );
+}
+
 export default function Traction(): JSX.Element {
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [accessKey, setAccessKey] = useState(() => sessionStorage.getItem(KEY_STORE) || '');
+  const [rejected, setRejected] = useState(false);
   const busy = useRef(false);
 
   const load = useCallback(() => {
-    if (busy.current) return;
+    if (busy.current || !accessKey) return;
     busy.current = true;
-    api.get('/api/public/stats', { timeout: 30000 })
-      .then((r) => { setStats(r.data); setError(false); })
-      .catch(() => setError(true))
+    api.get('/api/public/stats', { timeout: 30000, headers: { Authorization: `Bearer ${accessKey}` } })
+      .then((r) => { setStats(r.data); setError(false); sessionStorage.setItem(KEY_STORE, accessKey); })
+      .catch((e) => {
+        if (e?.response?.status !== 401) { setError(true); return; }
+        sessionStorage.removeItem(KEY_STORE);
+        setAccessKey(''); setStats(null); setError(false); setRejected(true);
+      })
       .finally(() => { busy.current = false; setNow(Date.now()); });
-  }, []);
+  }, [accessKey]);
 
   useEffect(() => {
-    document.title = 'Traction — PayChain live platform metrics';
     load();
     // Don't poll from background tabs; catch up when the visitor returns.
     const refresh = window.setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
@@ -232,9 +259,14 @@ export default function Traction(): JSX.Element {
 
   return (
     <div className="min-h-screen bg-[#f7f6f1] dark:bg-slate-950">
+      <Seo title="Traction | PayChain" description="Private page." path="/traction" noindex />
       <Navbar />
 
-      <main className="mx-auto max-w-6xl px-5 pb-24 pt-28 sm:px-6 sm:pt-32">
+      <main className="mx-auto min-h-[70vh] max-w-6xl px-5 pb-24 pt-28 sm:px-6 sm:pt-32">
+        {!stats && !error ? (
+          <AccessForm rejected={rejected} busy={!!accessKey} onSubmit={(code) => { setRejected(false); setAccessKey(code); }} />
+        ) : (
+        <>
         <header className="flex flex-wrap items-end justify-between gap-x-12 gap-y-4">
           <div className="max-w-2xl">
             <h1 className={`text-4xl font-semibold tracking-tight sm:text-5xl ${INK}`}>PayChain traction</h1>
@@ -248,12 +280,6 @@ export default function Traction(): JSX.Element {
             </p>
           )}
         </header>
-
-        {!stats && !error && (
-          <div className="mt-12" aria-busy="true" aria-label="Loading live figures">
-            <div className="h-64 animate-pulse rounded-lg bg-[#e6e6dd] dark:bg-slate-800" />
-          </div>
-        )}
 
         {error && !stats && (
           <div className={`mt-12 border-y py-10 ${RULE}`}>
@@ -368,6 +394,8 @@ export default function Traction(): JSX.Element {
               Investor, partner or grant reviewer? <Link to="/book-demo" className={LINK}>Book a walk-through</Link> and we'll show you the platform.
             </p>
           </>
+        )}
+        </>
         )}
       </main>
 

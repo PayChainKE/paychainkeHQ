@@ -5,7 +5,7 @@ import { getLatestShadowRecords, getShadowTotals } from '../services/stellarShad
 import { getLiveKesToUsdcRate } from '../utils/rateEngine.js';
 
 // ── Public traction stats ─────────────────────────────────────────────────
-// Powers the public /traction page on the marketing site. No merchant
+// Powers the private /traction page (see middleware/tractionAccess.js) on the marketing site. No merchant
 // names, phone numbers, references or per-merchant figures ever leave this
 // endpoint. The only individual payments listed are ones already public on
 // Stellar, with just their hash, amount and time.
@@ -198,7 +198,7 @@ async function computeStats() {
 
 // @desc    Aggregate, anonymised platform traction stats
 // @route   GET /api/public/stats
-// @access  Public (cached 10 s)
+// @access  Private: traction access code (cached 10 s)
 export const getPublicStats = async (req, res) => {
   try {
     if (!cache || Date.now() > cacheExpiresAt) {
@@ -207,7 +207,6 @@ export const getPublicStats = async (req, res) => {
         .finally(() => { inFlight = null; });
       await inFlight;
     }
-    res.set('Cache-Control', 'public, max-age=5');
     res.json(cache);
   } catch (err) {
     console.error(JSON.stringify({ event: 'public_stats_error', error: err.message }));

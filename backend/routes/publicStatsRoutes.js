@@ -1,5 +1,6 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
+import { requireTractionAccess } from '../middleware/tractionAccess.js';
 import { getPublicStats } from '../controllers/publicStatsController.js';
 
 const router = express.Router();
@@ -11,6 +12,6 @@ const statsLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-router.get('/', statsLimiter, getPublicStats);
+router.get('/', statsLimiter, requireTractionAccess, getPublicStats);
 
 export default router;
