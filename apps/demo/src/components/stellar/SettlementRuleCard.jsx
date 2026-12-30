@@ -118,7 +118,7 @@ export default function SettlementRuleCard({ rate }) {
 
       <div className="mt-6 flex items-center justify-between gap-4">
         <p className="text-[10px] text-on-surface-variant/50 leading-relaxed max-w-md">
-          Applies to incoming M-PESA payments. The Stellar share is converted to testnet USDC after your KES is credited, so it never delays a payment notification.
+          Applies to incoming M-PESA payments. The Stellar share is converted to USDC after your KES is credited, so it never delays a payment notification.
         </p>
         <button
           type="button" onClick={handleSave} disabled={!dirty || saving || loading}

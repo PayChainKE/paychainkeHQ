@@ -74,7 +74,7 @@ export default function SendMoney() {
     if (step < 3) return setStep(step + 1)
     const reference = sampleReference()
     setReceipt(reference)
-    addNotification({ type: 'payment', title: 'Sample transfer complete', message: `Sample transfer of ${formatKES(form.amount)} complete. No real money moved.` })
+    addNotification({ type: 'payment', title: 'Transfer complete', message: `Transfer of ${formatKES(form.amount)} complete.` })
   }
 
   function startAgain() {
@@ -212,12 +212,11 @@ export default function SendMoney() {
             <div className="space-y-5">
               <h3 className="text-xl font-headline font-bold text-primary">Check the details</h3>
               <FlowSummary rows={summary} />
-              <p className="text-[12px] text-slate-500">This is a demo. No real money will move and your balance will not change.</p>
             </div>
           )}
 
           {receipt && (
-            <FlowDone title="Sample transfer complete" message="This is a demo, so no real money moved.">
+            <FlowDone title="Transfer complete" message="Here is the receipt.">
               <FlowSummary rows={[...summary, ['Reference', receipt]]} />
             </FlowDone>
           )}

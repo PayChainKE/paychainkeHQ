@@ -40,6 +40,7 @@ export default function MerchantHeader({ title, onMenuClick }) {
         </button>
         <div className="flex items-center gap-2">
           <span className="text-primary font-black text-sm lg:text-base tracking-tight truncate max-w-[120px] lg:max-w-none">{title}</span>
+          <span className="shrink-0 rounded-full border border-outline-variant/30 px-2 py-0.5 text-[10px] font-bold text-on-surface-variant">Product demo</span>
         </div>
       </div>
       

@@ -236,6 +236,13 @@ const transactionSchema = new mongoose.Schema({
 // services/tariffCardCache.js for how the lock is read.
 transactionSchema.pre('save', async function() {
   if (this.isNew || this.isModified('amount') || this.isModified('kesAmount') || this.isModified('type')) {
+    // Paid in USDC straight to the merchant's own wallet: no fee is taken, and
+    // the fee bands below are in KES.
+    if (this.type === 'inbound' && this.currency === 'USDC') {
+      this.paychainFee = 0;
+      this.safaricomFee = 0;
+      return;
+    }
     const basis = this.kesAmount > 0 ? this.kesAmount : this.amount;
     // settlementRail is only meaningful (and only ever varies the fee) for
     // 'ncba_outbound' — see feeCalculator.js. Passed through unconditionally

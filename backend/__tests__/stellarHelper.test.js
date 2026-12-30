@@ -98,3 +98,27 @@ describe('sending', () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('getIncomingUsdcPayments', () => {
+  const op = (over) => ({
+    type: 'payment', transaction_hash: 'h1', transaction_successful: true, from: 'GCUSTOMER', to: dest, amount: '10.5000000',
+    asset_code: 'USDC', asset_issuer: process.env.USDC_ISSUER_ADDRESS, created_at: '2026-12-30T10:00:00Z', transaction_attr: { memo: 'PC1' }, ...over,
+  });
+  const mockPayments = (records) => {
+    const q = { forAccount: () => q, join: () => q, order: () => q, limit: () => q, call: async () => ({ records }) };
+    jest.spyOn(server, 'payments').mockReturnValue(q);
+  };
+  test('keeps only customer USDC received by this wallet, one row per transaction', async () => {
+    mockPayments([
+      op(), op({ amount: '2.0000000' }), op({ transaction_hash: 'h2', amount: '1.0000000' }),
+      op({ transaction_hash: 'x1', from: master.publicKey() }), // our own settlement
+      op({ transaction_hash: 'x2', from: dest, to: 'GOTHER' }), // paid out
+      op({ transaction_hash: 'x3', asset_issuer: 'GFAKE' }), // fake "USDC"
+      op({ transaction_hash: 'x4', transaction_successful: false }),
+      op({ transaction_hash: 'x5', type: 'create_account' }),
+    ]);
+    const rows = await stellar.getIncomingUsdcPayments(dest);
+    expect(rows.map((r) => [r.hash, r.amount])).toEqual([['h1', 12.5], ['h2', 1]]);
+    expect(rows[0].memo).toBe('PC1');
+  });
+});

@@ -2,10 +2,12 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import MerchantLayout from '../components/layout/MerchantLayout'
 import { useNotification } from '../context/NotificationContext'
-import { useDisplayMerchant } from '../context/MerchantAuthContext'
+import { useMerchantAuth } from '../context/MerchantAuthContext'
+import StellarConnectPanel from '../components/ui/StellarConnectPanel'
+import UsdcRequest from '../components/stellar/UsdcRequest'
 import { FlowField, FlowSummary, FlowDone, amountProblem, isAmountOk, sampleReference } from '../components/ui/MoneyFlow'
 import { validators } from '../utils/validators'
-import { formatKES } from '../utils/formatCurrency'
+import { formatKES, formatUSDC } from '../utils/formatCurrency'
 
 const EMPTY_FORM = { phone: '', amount: '', note: '' }
 
@@ -17,7 +19,8 @@ export default function RequestMoney() {
   const [form, setForm] = useState(EMPTY_FORM)
   const [receipt, setReceipt] = useState(null)
   const [copied, setCopied] = useState(false)
-  const account = useDisplayMerchant()
+  const { displayMerchant: account, realMerchant } = useMerchantAuth()
+  const [usdcPaid, setUsdcPaid] = useState(false)
 
   const steps = [
     { id: 1, label: 'Selection' },
@@ -43,6 +46,15 @@ export default function RequestMoney() {
       color: 'bg-emerald-50',
       textColor: 'text-emerald-700',
       tag: 'Versatile'
+    },
+    {
+      id: 'usdc',
+      title: 'Digital Dollars (USDC)',
+      description: 'Get paid in stablecoin, straight to your wallet',
+      icon: 'currency_exchange',
+      color: 'bg-[#0A2540]',
+      textColor: 'text-blue-300',
+      tag: 'Stellar'
     }
   ]
 
@@ -52,8 +64,11 @@ export default function RequestMoney() {
   }
 
   const isPrompt = selectedOption?.id === 'mpesa'
+  const isUsdc = selectedOption?.id === 'usdc'
+  const needsWallet = isUsdc && !realMerchant?.stellarPublicKey
+  const money = isUsdc ? formatUSDC : formatKES
   const setField = (key) => (value) => setForm((f) => ({ ...f, [key]: value }))
-  const canContinue = isAmountOk(form.amount) && (!isPrompt || validators.phoneKE(form.phone).valid)
+  const canContinue = !needsWallet && isAmountOk(form.amount) && (!isPrompt || validators.phoneKE(form.phone).valid)
   // Same link format as the payment link on the Wallet page.
   const link = `https://pay.paychain.ke/${account.virtualAccountNumber}/${Number(form.amount)}`
 
@@ -62,7 +77,7 @@ export default function RequestMoney() {
     ['Customer phone', isPrompt && form.phone],
     ['Paid to', account.businessName],
     ['Note', form.note.trim()],
-    ['Amount', formatKES(form.amount), true],
+    ['Amount', money(form.amount), true],
   ]
 
   function handleNext() {
@@ -70,8 +85,8 @@ export default function RequestMoney() {
     setReceipt(sampleReference())
     addNotification({
       type: 'notifications',
-      title: 'Sample request created',
-      message: `Sample request for ${formatKES(form.amount)} created. Nothing was sent to a customer.`,
+      title: 'Request created',
+      message: `Request for ${money(form.amount)} created.`,
     })
   }
 
@@ -86,6 +101,7 @@ export default function RequestMoney() {
 
   function startAgain() {
     setReceipt(null)
+    setUsdcPaid(false)
     setCopied(false)
     setForm(EMPTY_FORM)
     setSelectedOption(null)
@@ -133,7 +149,7 @@ export default function RequestMoney() {
 
         {/* Main Content Area */}
         {step === 1 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {options.map((opt) => (
               <div
                 key={opt.id}
@@ -171,13 +187,17 @@ export default function RequestMoney() {
           </div>
         ) : (
           <div className="bg-white rounded-[32px] border border-slate-200 shadow-2xl p-8 lg:p-12 relative max-w-2xl mx-auto lg:mx-0">
-            {step === 2 && (
+            {needsWallet && (
+              <StellarConnectPanel subtitle="Sign in to receive digital dollars in your wallet." />
+            )}
+
+            {step === 2 && !needsWallet && (
               <div className="space-y-6">
                 <p className="text-sm font-bold text-primary">{selectedOption.title}</p>
                 {isPrompt && (
                   <FlowField id="phone" label="Customer phone number" kind="phoneKE" placeholder="0712345678" value={form.phone} onChange={setField('phone')} />
                 )}
-                <FlowField id="amount" label="Amount (KES)" kind="amount" placeholder="0.00" value={form.amount} onChange={setField('amount')} error={amountProblem(form.amount)} />
+                <FlowField id="amount" label={`Amount (${isUsdc ? 'USDC' : 'KES'})`} kind="amount" placeholder="0.00" value={form.amount} onChange={setField('amount')} error={amountProblem(form.amount)} />
                 <FlowField id="note" label="Note" kind="text" optional maxLength={60} placeholder="What is this for?" value={form.note} onChange={setField('note')} />
               </div>
             )}
@@ -186,14 +206,17 @@ export default function RequestMoney() {
               <div className="space-y-5">
                 <h3 className="text-xl font-headline font-bold text-primary">Check the details</h3>
                 <FlowSummary rows={summary} />
-                <p className="text-[12px] text-slate-500">This is a demo. {isPrompt ? 'No prompt will be sent to this phone.' : 'The link will be a sample and cannot take payments.'}</p>
               </div>
             )}
 
-            {receipt && (
+            {receipt && isUsdc && (
+              <UsdcRequest amount={form.amount} note={form.note.trim()} reference={receipt} onPaid={() => setUsdcPaid(true)} />
+            )}
+
+            {receipt && !isUsdc && (
               <FlowDone
-                title={isPrompt ? 'Sample request created' : 'Sample link created'}
-                message={isPrompt ? 'This is a demo, so no prompt was sent to the customer.' : 'This is a demo, so the link cannot take payments.'}
+                title={isPrompt ? 'Request created' : 'Payment link created'}
+                message={isPrompt ? 'The customer approves the payment with their M-PESA PIN.' : 'Customers open this link to pay.'}
               >
                 {!isPrompt && (
                   <div className="flex items-center gap-3 mb-5 p-3 pl-5 rounded-2xl bg-slate-50 border border-slate-200 text-left">
@@ -212,7 +235,7 @@ export default function RequestMoney() {
                 onClick={() => (receipt ? startAgain() : setStep(step - 1))}
                 className="flex-1 py-4 bg-slate-50 rounded-2xl text-[11px] font-black uppercase tracking-widest text-slate-500 hover:bg-slate-100 transition-all border border-slate-100"
               >
-                {receipt ? 'New request' : 'Back'}
+                {receipt ? (isUsdc && !usdcPaid ? 'Cancel' : 'New request') : 'Back'}
               </button>
               <button
                 onClick={() => (receipt ? navigate('/overview') : handleNext())}

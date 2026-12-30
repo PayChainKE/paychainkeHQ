@@ -9,8 +9,8 @@ import { useMerchantAuth } from '../../context/MerchantAuthContext'
 // login always requires OTP (no bypass, by design), so this is a real
 // two-stage form, not a fake one.
 export default function StellarConnectPanel({
-  title = 'Connect the demo Stellar wallet',
-  subtitle = 'This page shows a real, verifiable Stellar testnet wallet — sign in to the demo merchant account to load it.',
+  title = 'Connect your Stellar wallet',
+  subtitle = 'Sign in to see your wallet balance and Stellar transactions.',
 }) {
   const { realLogin, realVerifyOtp, realForgotPassword, realVerifyResetOtp, realResetPassword } = useMerchantAuth()
   // 'creds' -> 'otp' is the normal sign-in. 'forgot-*' is the reset flow,
@@ -178,7 +178,7 @@ export default function StellarConnectPanel({
 
       {stage === 'forgot-email' && (
         <form onSubmit={handleForgotEmail} className="space-y-3 text-left">
-          <p className="text-[11px] text-on-surface-variant mb-1">Enter the demo merchant's email or phone — we'll send a 6-digit code.</p>
+          <p className="text-[11px] text-on-surface-variant mb-1">Enter your email or phone and we'll send a 6-digit code.</p>
           <input
             type="text"
             required

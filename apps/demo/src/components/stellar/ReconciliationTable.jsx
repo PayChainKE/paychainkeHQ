@@ -9,7 +9,7 @@ const STATUS = {
   unconfirmed: { label: 'Unconfirmed', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
   failed: { label: 'Failed', cls: 'bg-red-50 text-red-700 border-red-200' },
 }
-const KIND = { split_settlement: 'Auto-settlement to Stellar', redemption: 'Payout to M-PESA (simulated)' }
+const KIND = { split_settlement: 'Auto-settlement to Stellar', redemption: 'Payout to M-PESA' }
 
 // Stellar Instaward D2 — reconciliation table linking every settlement and
 // payout to its StellarExpert testnet hash, with a CSV statement download.
@@ -57,7 +57,7 @@ export default function ReconciliationTable({ refreshKey = 0 }) {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
         <div>
           <h3 className="font-headline text-2xl md:text-3xl text-primary tracking-tight">Settlement Statement</h3>
-          <p className="text-[10px] text-on-surface-variant font-bold uppercase tracking-[0.2em] mt-1 opacity-60">Reconciled against Stellar testnet</p>
+          <p className="text-[10px] text-on-surface-variant font-bold uppercase tracking-[0.2em] mt-1 opacity-60">Reconciled against Stellar</p>
         </div>
         <button type="button" onClick={downloadCsv} disabled={downloading || entries.length === 0}
           className="self-start md:self-auto flex items-center gap-2 px-5 py-3 rounded-xl border border-primary/20 text-primary text-[11px] font-black uppercase tracking-widest hover:bg-primary/5 disabled:opacity-40">
@@ -71,7 +71,7 @@ export default function ReconciliationTable({ refreshKey = 0 }) {
             ['Settled to Stellar', formatUSDC(totals.settledToStellarUsdc)],
             ['From KES', formatKES(totals.settledToStellarKes)],
             ['Paid out (USDC)', formatUSDC(totals.redeemedUsdc)],
-            ['Paid out (KES, simulated)', formatKES(totals.redeemedKes)],
+            ['Paid out (KES)', formatKES(totals.redeemedKes)],
           ].map(([label, value]) => (
             <div key={label} className="p-4 rounded-2xl bg-gray-50 border border-gray-100">
               <p className="text-[9px] font-black uppercase tracking-widest text-on-surface-variant/50">{label}</p>
