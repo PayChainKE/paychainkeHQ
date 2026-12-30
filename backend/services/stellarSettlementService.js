@@ -220,7 +220,7 @@ const assertPilotMerchant = (merchant) => {
 // and moves the KES in one database transaction, so it can only happen once
 // whoever gets there first.
 
-const MASTER_LOCK = 'MASTER_WALLET';
+export const MASTER_LOCK = 'MASTER_WALLET';
 const UNFINISHED = ['pending', 'unconfirmed'];
 
 const inTransaction = async (fn) => {
@@ -237,9 +237,10 @@ const inTransaction = async (fn) => {
 /**
  * Runs one on-chain send in the sending wallet's queue. The timeout covers the
  * send itself, not the wait in the queue. On error, err.notSent says that
- * nothing ever left for the network.
+ * nothing ever left for the network. Model is where the entry lives (shadow mode
+ * keeps its own, see stellarShadowService.js).
  */
-const sendTracked = (entryId, lockKey, send) => stellar.withAccountLock(lockKey, async () => {
+export const sendTracked = (entryId, lockKey, send, Model = StellarLedgerEntry) => stellar.withAccountLock(lockKey, async () => {
   const state = { prepared: false, cancelled: false };
   const hooks = {
     isCancelled: () => state.cancelled,
@@ -250,7 +251,7 @@ const sendTracked = (entryId, lockKey, send) => stellar.withAccountLock(lockKey,
       try {
         // Only while still pending: if the resolver already failed this entry
         // (and refunded it), it must not be sent any more.
-        const saved = await StellarLedgerEntry.findOneAndUpdate(
+        const saved = await Model.findOneAndUpdate(
           { _id: entryId, status: 'pending' },
           { $set: { pendingTxHash: hash, pendingTxExpiresAt: expiresAt } }
         );

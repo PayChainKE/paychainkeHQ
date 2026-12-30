@@ -126,7 +126,7 @@ import { requestPoolCredit, confirmPoolCredit } from '../controllers/poolCreditC
 import { upload, uploadReceipt, uploadMemory } from '../utils/cloudinary.js';
 import { registerAdminEventClient } from '../utils/adminEventStream.js';
 import { getDocumentViewUrl } from '../controllers/documentViewController.js';
-import { getStellarStatement, exportStellarStatementCsv } from '../controllers/stellarStatementController.js';
+import { getStellarStatement, exportStellarStatementCsv, getStellarShadow } from '../controllers/stellarStatementController.js';
 import {
   previewBalancePayout, requestBalancePayout, confirmBalancePayout,
   previewBulkBalancePayout, requestBulkBalancePayout, confirmBulkBalancePayout, getBulkBalancePayout, listBulkBalancePayouts,
@@ -243,6 +243,7 @@ router.get('/documents/view-url', protect, excludeOfficer, getDocumentViewUrl);
 // see stellarStatementController.js.
 router.get('/stellar/statement', protect, excludeOfficer, getStellarStatement);
 router.get('/stellar/statement.csv', protect, excludeOfficer, exportStellarStatementCsv);
+router.get('/stellar/shadow', protect, excludeOfficer, getStellarShadow);
 // Full transaction history for one merchant, admin-scoped — backs the
 // "Generate Statement" download in the merchant detail drawer (defaults to
 // since the merchant joined; caller may narrow with ?from=&to=).

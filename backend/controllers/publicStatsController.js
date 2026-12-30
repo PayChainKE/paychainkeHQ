@@ -1,6 +1,7 @@
 import Merchant from '../models/Merchant.js';
 import Transaction from '../models/Transaction.js';
 import { LIVE_DATA_CUTOFF } from '../config/liveDataCutoff.js';
+import { getShadowTotals } from '../services/stellarShadowService.js';
 
 // ── Public traction stats ─────────────────────────────────────────────────
 // Powers the public /traction page on the marketing site. Aggregate-only:
@@ -66,6 +67,7 @@ async function computeStats() {
     fxAgg,
     monthlyAgg,
     monthlyActiveAgg,
+    stellarTestnet,
   ] = await Promise.all([
     Merchant.countDocuments({ ...REAL_MERCHANT, status: { $ne: 'locked' } }),
     Merchant.countDocuments({ ...REAL_MERCHANT, status: { $ne: 'locked' }, isVerified: true }),
@@ -76,6 +78,7 @@ async function computeStats() {
         $group: {
           _id: null,
           count: { $sum: 1 },
+          collections: { $sum: { $cond: [{ $in: ['$type', COLLECTION_TYPES] }, 1, 0] } },
           volume: { $sum: KES_VOL },
           collected: { $sum: { $cond: [{ $in: ['$type', COLLECTION_TYPES] }, KES_VOL, 0] } },
           paidOut: { $sum: { $cond: [{ $in: ['$type', PAYOUT_TYPES] }, KES_VOL, 0] } },
@@ -118,6 +121,7 @@ async function computeStats() {
       },
       { $group: { _id: '$_id.month', activeMerchants: { $sum: 1 } } },
     ]),
+    getShadowTotals(testMerchantIds),
   ]);
 
   const activeByMonth = new Map(monthlyActiveAgg.map((r) => [r._id, r.activeMerchants]));
@@ -159,6 +163,8 @@ async function computeStats() {
         ? Number((((last30Volume - prev30Volume) / prev30Volume) * 100).toFixed(1))
         : null,
     },
+    // Testnet copies of payments already counted above — never added to any total.
+    stellarTestnet: { ...stellarTestnet, totalCollections: lifetimeAgg[0]?.collections || 0 },
     monthly,
   };
 }

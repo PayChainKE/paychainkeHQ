@@ -2,6 +2,9 @@ import mongoose from 'mongoose';
 import Merchant from '../models/Merchant.js';
 import StellarLedgerEntry from '../models/StellarLedgerEntry.js';
 import { explorerTxUrl, ledgerEntryToRow, RECONCILIATION_COLUMNS, STATEMENT_KINDS } from '../services/stellarSettlementService.js';
+import StellarShadowWallet from '../models/StellarShadowWallet.js';
+import StellarShadowRecord from '../models/StellarShadowRecord.js';
+import { isShadowModeOn } from '../services/stellarShadowService.js';
 import { logAudit } from '../utils/auditLog.js';
 import { adminActor } from './adminController.js';
 
@@ -114,6 +117,38 @@ export const exportStellarStatementCsv = async (req, res) => {
     res.send(lines.join('\r\n'));
   } catch (error) {
     console.error('Export Stellar Statement CSV Error:', error);
+    res.status(500).json({ error: 'Server Error' });
+  }
+};
+
+// @desc    Shadow mode: real payments copied to Stellar testnet (newest 100).
+// @route   GET /api/admin/stellar/shadow
+// @access  Private (Admin, not officer)
+export const getStellarShadow = async (req, res) => {
+  try {
+    const [merchants, counts, rows] = await Promise.all([
+      StellarShadowWallet.countDocuments({ active: true }),
+      StellarShadowRecord.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+      StellarShadowRecord.find().sort({ createdAt: -1 }).limit(100).populate('merchantId', 'businessName').lean(),
+    ]);
+    const count = (s) => counts.find((c) => c._id === s)?.count || 0;
+    res.json({
+      success: true,
+      data: {
+        enabled: isShadowModeOn(),
+        merchants,
+        completed: count('completed'),
+        waiting: count('pending') + count('unconfirmed'),
+        failed: count('failed'),
+        records: rows.map((r) => ({
+          _id: r._id, businessName: r.merchantId?.businessName || '—', paidAt: r.paidAt, kesAmount: r.kesAmount,
+          usdcAmount: r.usdcAmount, status: r.status, errorMessage: r.errorMessage,
+          stellarTxHash: r.stellarTxHash, stellarExpertUrl: explorerTxUrl(r.stellarTxHash),
+        })),
+      },
+    });
+  } catch (error) {
+    console.error('Get Stellar Shadow Error:', error);
     res.status(500).json({ error: 'Server Error' });
   }
 };

@@ -83,6 +83,7 @@ import { loadSanctionsList, startSanctionsListRefreshInterval } from './services
 import { backfillNcbaMerchantCodes } from './migrations/backfillNcbaMerchantCodes.js';
 import { checkAndSendDormancyReminders } from './services/dormancyReminderService.js';
 import { resolveStuckEntries } from './services/stellarSettlementService.js';
+import { runShadowSweep } from './services/stellarShadowService.js';
 import { checkAndSendTaxDeadlineReminders } from './services/taxDeadlineReminderService.js';
 import { purgeExpiredRejectedKycDocuments } from './services/kycDocumentRetentionService.js';
 import { purgeExpiringTrashCloudinaryAssets } from './services/trashRetentionService.js';
@@ -552,6 +553,12 @@ async function bootstrap() {
   setInterval(() => {
     resolveStuckEntries().catch((e) => console.error('Stellar resolve sweep failed:', e));
   }, 60 * 1000);
+
+  // Stellar shadow mode: copies included merchants' payments to Stellar
+  // testnet. Does nothing unless STELLAR_SHADOW_MODE=true.
+  setInterval(() => {
+    runShadowSweep().catch((e) => console.error('Stellar shadow sweep failed:', e.message));
+  }, 2 * 60 * 1000);
 
   // Admin-automation scheduler — blog posts set to publish at a date, newsletters
   // scheduled for later, the recurring newsletter digest. Once a minute so
