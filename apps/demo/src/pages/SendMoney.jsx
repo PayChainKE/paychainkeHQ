@@ -1,4 +1,30 @@
+import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import MerchantLayout from '../components/layout/MerchantLayout'
 import { useNotification } from '../context/NotificationContext'
+import { useDisplayMerchant } from '../context/MerchantAuthContext'
+import { FlowField, FlowSelect, FlowSummary, FlowDone, amountProblem, isAmountOk, sampleReference } from '../components/ui/MoneyFlow'
+import { validators } from '../utils/validators'
+import { formatKES } from '../utils/formatCurrency'
+
+// Step 2 inputs for each destination. The merchant's own M-PESA number is
+// already on file, so that destination needs none.
+const DESTINATION_FIELDS = {
+  'mpesa-primary': [],
+  bank: [
+    { key: 'bank', label: 'Bank', options: ['Absa Bank Kenya', 'Co-operative Bank', 'Diamond Trust Bank', 'Equity Bank', 'Family Bank', 'I&M Bank', 'KCB Bank', 'NCBA Bank', 'Stanbic Bank', 'Standard Chartered'] },
+    { key: 'accountNumber', label: 'Account number', kind: 'bankAccount', placeholder: '8 to 16 digits' },
+    { key: 'accountName', label: 'Account name', kind: 'businessName', placeholder: 'Name on the account' },
+  ],
+  till: [{ key: 'till', label: 'Till number', kind: 'till', placeholder: '5 to 7 digits' }],
+  paybill: [
+    { key: 'paybill', label: 'Paybill number', kind: 'paybill', placeholder: '5 to 7 digits' },
+    { key: 'paybillAccount', label: 'Account number', kind: 'text', placeholder: 'Account or reference', maxLength: 30 },
+  ],
+  mobile: [{ key: 'phone', label: 'Phone number', kind: 'phoneKE', placeholder: '0712345678' }],
+}
+
+const EMPTY_FORM = { amount: '', note: '' }
 
 export default function SendMoney() {
   const navigate = useNavigate()
@@ -6,6 +32,10 @@ export default function SendMoney() {
   const [step, setStep] = useState(1)
   const [destination, setDestination] = useState('')
   const [showDestDropdown, setShowDestDropdown] = useState(false)
+  const [form, setForm] = useState(EMPTY_FORM)
+  const [receipt, setReceipt] = useState(null)
+  const account = useDisplayMerchant()
+  const balance = Number(account.financials.kesBalance) || 0
 
   const steps = [
     { id: 1, label: 'From / To' },
@@ -14,12 +44,45 @@ export default function SendMoney() {
   ]
 
   const destinations = [
-    { id: 'mpesa-primary', label: 'Send to primary mpesa phone', fee: 'Free' },
-    { id: 'bank', label: 'Send to Bank account', fee: 'Ksh 50.00' },
-    { id: 'till', label: 'Send to Till', fee: 'Ksh 50.00' },
-    { id: 'paybill', label: 'Send to paybill', fee: 'Ksh 50.00' },
-    { id: 'mobile', label: 'Send to Mobile phone', fee: 'Ksh 50.00' }
+    { id: 'mpesa-primary', label: 'Send to primary mpesa phone', fee: 0 },
+    { id: 'bank', label: 'Send to Bank account', fee: 50 },
+    { id: 'till', label: 'Send to Till', fee: 50 },
+    { id: 'paybill', label: 'Send to paybill', fee: 50 },
+    { id: 'mobile', label: 'Send to Mobile phone', fee: 50 }
   ]
+
+  const selected = destinations.find((d) => d.id === destination)
+  const fields = DESTINATION_FIELDS[destination] || []
+  const fee = selected?.fee || 0
+  const feeLabel = (amount) => (amount ? formatKES(amount) : 'Free')
+  const setField = (key) => (value) => setForm((f) => ({ ...f, [key]: value }))
+
+  const amountRules = { max: balance - fee, maxMessage: `That is more than your balance of ${formatKES(balance)}${fee ? `, including the ${formatKES(fee)} fee` : ''}.` }
+  const detailsValid = fields.every((f) => (f.options ? !!form[f.key] : validators[f.kind](form[f.key]?.trim()).valid)) && isAmountOk(form.amount, amountRules)
+  const canContinue = step === 1 ? !!destination : detailsValid
+
+  const summary = [
+    ['To', selected?.label.replace(/^Send to /, '').replace(/^./, (c) => c.toUpperCase())],
+    ...(destination === 'mpesa-primary' ? [['Phone number', account.phone]] : fields.map((f) => [f.label, form[f.key]?.trim()])),
+    ['Note', form.note.trim()],
+    ['Amount', formatKES(form.amount)],
+    ['Fee', feeLabel(fee)],
+    ['Total', formatKES(Number(form.amount) + fee), true],
+  ]
+
+  function handleNext() {
+    if (step < 3) return setStep(step + 1)
+    const reference = sampleReference()
+    setReceipt(reference)
+    addNotification({ type: 'payment', title: 'Sample transfer complete', message: `Sample transfer of ${formatKES(form.amount)} complete. No real money moved.` })
+  }
+
+  function startAgain() {
+    setReceipt(null)
+    setForm(EMPTY_FORM)
+    setDestination('')
+    setStep(1)
+  }
 
   return (
     <MerchantLayout title="Send Money">
@@ -68,7 +131,7 @@ export default function SendMoney() {
                     </div>
                     <div className="min-w-0">
                       <p className="text-[10px] lg:text-xs font-black text-primary uppercase tracking-wider truncate">Available balance</p>
-                      <p className="text-lg lg:text-xl font-headline text-emerald-700 mt-0.5">Ksh 10.00</p>
+                      <p className="text-lg lg:text-xl font-headline text-emerald-700 mt-0.5">{formatKES(balance)}</p>
                     </div>
                   </div>
                   <span className="material-symbols-outlined text-slate-300 group-hover:text-emerald-600 transition-colors shrink-0">check_circle</span>
@@ -88,11 +151,11 @@ export default function SendMoney() {
                     </div>
                     <div className="min-w-0">
                       <p className={`text-[13px] lg:text-sm font-bold truncate ${destination ? 'text-primary' : 'text-slate-400'}`}>
-                        {destination ? destinations.find(d => d.id === destination)?.label : 'Select destination'}
+                        {selected ? selected.label : 'Select destination'}
                       </p>
                       {destination && (
                         <p className="text-[9px] lg:text-[10px] text-emerald-600 font-bold uppercase tracking-widest mt-0.5">
-                          Fee: {destinations.find(d => d.id === destination)?.fee}
+                          Fee: {feeLabel(fee)}
                         </p>
                       )}
                     </div>
@@ -108,6 +171,7 @@ export default function SendMoney() {
                         <button
                           key={d.id}
                           onClick={() => {
+                            if (d.id !== destination) setForm((f) => ({ amount: f.amount, note: f.note }))
                             setDestination(d.id)
                             setShowDestDropdown(false)
                           }}
@@ -118,7 +182,7 @@ export default function SendMoney() {
                             <span className={`text-[12px] lg:text-[13px] font-bold truncate ${destination === d.id ? 'text-emerald-900' : 'text-slate-600'}`}>{d.label}</span>
                           </div>
                           <span className="text-[9px] lg:text-[10px] font-black text-emerald-600 opacity-60 group-hover:opacity-100 transition-opacity uppercase tracking-widest shrink-0 ml-2">
-                             {d.fee === 'Free' ? 'Free' : d.fee.split(' ')[1]}
+                             {feeLabel(d.fee)}
                           </span>
                         </button>
                       ))}
@@ -129,42 +193,50 @@ export default function SendMoney() {
             </div>
           )}
 
-          {step > 1 && (
-            <div className="py-20 text-center">
-              <div className="w-20 h-20 bg-emerald-50 rounded-full flex items-center justify-center mx-auto mb-6">
-                 <span className="material-symbols-outlined text-4xl text-emerald-600 animate-pulse">settings</span>
-              </div>
-              <h3 className="text-xl font-headline font-bold text-primary mb-2 whitespace-nowrap overflow-hidden text-ellipsis px-4">Step {step} Implementation in Progress...</h3>
-              <p className="text-on-surface-variant font-medium max-w-sm mx-auto opacity-70">The payment details and confirmation logic will be added in the next update.</p>
+          {step === 2 && (
+            <div className="space-y-6">
+              <p className="text-sm font-bold text-primary">{selected.label}</p>
+              {destination === 'mpesa-primary' && <FlowSummary rows={[['Phone number', account.phone]]} />}
+              {fields.map((f) => f.options ? (
+                <FlowSelect key={f.key} id={f.key} label={f.label} options={f.options} placeholder="Choose a bank" value={form[f.key] || ''} onChange={setField(f.key)} />
+              ) : (
+                <FlowField key={f.key} id={f.key} label={f.label} kind={f.kind} placeholder={f.placeholder} maxLength={f.maxLength} value={form[f.key] || ''} onChange={setField(f.key)} />
+              ))}
+              <FlowField id="amount" label="Amount (KES)" kind="amount" placeholder="0.00" value={form.amount} onChange={setField('amount')} error={amountProblem(form.amount, amountRules)} />
+              <FlowField id="note" label="Note" kind="text" optional maxLength={60} placeholder="What is this for?" value={form.note} onChange={setField('note')} />
+              <p className="text-[12px] text-slate-500">Available: <strong>{formatKES(balance)}</strong> · Fee: <strong>{feeLabel(fee)}</strong></p>
             </div>
+          )}
+
+          {step === 3 && !receipt && (
+            <div className="space-y-5">
+              <h3 className="text-xl font-headline font-bold text-primary">Check the details</h3>
+              <FlowSummary rows={summary} />
+              <p className="text-[12px] text-slate-500">This is a demo. No real money will move and your balance will not change.</p>
+            </div>
+          )}
+
+          {receipt && (
+            <FlowDone title="Sample transfer complete" message="This is a demo, so no real money moved.">
+              <FlowSummary rows={[...summary, ['Reference', receipt]]} />
+            </FlowDone>
           )}
 
           <div className="mt-12 flex gap-4">
             {step > 1 && (
-              <button 
-                onClick={() => setStep(step - 1)}
-                className="flex-1 py-4 px-6 border border-slate-200 rounded-2xl text-[11px] font-black uppercase tracking-widest text-slate-400 hover:bg-slate-50 transition-all"
+              <button
+                onClick={() => (receipt ? startAgain() : setStep(step - 1))}
+                className="flex-1 py-4 px-6 border border-slate-200 rounded-2xl text-[11px] font-black uppercase tracking-widest text-slate-500 hover:bg-slate-50 transition-all"
               >
-                Back
+                {receipt ? 'Send another' : 'Back'}
               </button>
             )}
-            <button 
-              onClick={() => {
-                if (step === 3) {
-                  addNotification({
-                    type: 'payment',
-                    message: `Sent payment to ${destinations.find(d => d.id === destination)?.label} successfully.`,
-                    title: 'Transfer Complete'
-                  })
-                  navigate('/overview')
-                } else {
-                  setStep(step + 1)
-                }
-              }}
-              disabled={step === 1 && !destination}
-              className={`flex-1 py-4 px-6 rounded-2xl text-[11px] font-black uppercase tracking-widest transition-all shadow-lg ${step === 1 && !destination ? 'bg-slate-100 text-slate-300 cursor-not-allowed shadow-none' : 'bg-[#00351D] text-white hover:brightness-110'}`}
+            <button
+              onClick={() => (receipt ? navigate('/overview') : handleNext())}
+              disabled={!canContinue}
+              className={`flex-1 py-4 px-6 rounded-2xl text-[11px] font-black uppercase tracking-widest transition-all shadow-lg ${!canContinue ? 'bg-slate-100 text-slate-400 cursor-not-allowed shadow-none' : 'bg-[#00351D] text-white hover:brightness-110'}`}
             >
-              {step === 3 ? 'Confirm & Send' : 'Continue'}
+              {receipt ? 'Done' : step === 3 ? 'Confirm & Send' : 'Continue'}
             </button>
           </div>
         </div>

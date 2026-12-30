@@ -1,10 +1,23 @@
+import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import MerchantLayout from '../components/layout/MerchantLayout'
 import { useNotification } from '../context/NotificationContext'
+import { useDisplayMerchant } from '../context/MerchantAuthContext'
+import { FlowField, FlowSummary, FlowDone, amountProblem, isAmountOk, sampleReference } from '../components/ui/MoneyFlow'
+import { validators } from '../utils/validators'
+import { formatKES } from '../utils/formatCurrency'
+
+const EMPTY_FORM = { phone: '', amount: '', note: '' }
 
 export default function RequestMoney() {
   const navigate = useNavigate()
   const { addNotification } = useNotification()
   const [step, setStep] = useState(1)
   const [selectedOption, setSelectedOption] = useState(null)
+  const [form, setForm] = useState(EMPTY_FORM)
+  const [receipt, setReceipt] = useState(null)
+  const [copied, setCopied] = useState(false)
+  const account = useDisplayMerchant()
 
   const steps = [
     { id: 1, label: 'Selection' },
@@ -38,17 +51,58 @@ export default function RequestMoney() {
     setStep(2)
   }
 
+  const isPrompt = selectedOption?.id === 'mpesa'
+  const setField = (key) => (value) => setForm((f) => ({ ...f, [key]: value }))
+  const canContinue = isAmountOk(form.amount) && (!isPrompt || validators.phoneKE(form.phone).valid)
+  // Same link format as the payment link on the Wallet page.
+  const link = `https://pay.paychain.ke/${account.virtualAccountNumber}/${Number(form.amount)}`
+
+  const summary = [
+    ['Request by', selectedOption?.title],
+    ['Customer phone', isPrompt && form.phone],
+    ['Paid to', account.businessName],
+    ['Note', form.note.trim()],
+    ['Amount', formatKES(form.amount), true],
+  ]
+
+  function handleNext() {
+    if (step < 3) return setStep(step + 1)
+    setReceipt(sampleReference())
+    addNotification({
+      type: 'notifications',
+      title: 'Sample request created',
+      message: `Sample request for ${formatKES(form.amount)} created. Nothing was sent to a customer.`,
+    })
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(link)
+      setCopied(true)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  function startAgain() {
+    setReceipt(null)
+    setCopied(false)
+    setForm(EMPTY_FORM)
+    setSelectedOption(null)
+    setStep(1)
+  }
+
   return (
     <MerchantLayout title="Request Money">
       <div className="max-w-4xl mx-auto animate-fade-in-up">
         {/* Back Button */}
         <button 
-          onClick={() => step === 1 ? navigate('/overview') : setStep(step - 1)}
+          onClick={() => step === 1 || receipt ? navigate('/overview') : setStep(step - 1)}
           className="flex items-center gap-2 text-slate-400 hover:text-primary transition-colors mb-6 group"
         >
           <span className="material-symbols-outlined text-lg group-hover:-translate-x-1 transition-transform">arrow_back</span>
           <span className="text-[10px] font-black uppercase tracking-widest">
-            {step === 1 ? 'Back to Dashboard' : 'Previous Step'}
+            {step === 1 || receipt ? 'Back to Dashboard' : 'Previous Step'}
           </span>
         </button>
 
@@ -117,40 +171,56 @@ export default function RequestMoney() {
           </div>
         ) : (
           <div className="bg-white rounded-[32px] border border-slate-200 shadow-2xl p-8 lg:p-12 relative max-w-2xl mx-auto lg:mx-0">
-            <div className="py-16 text-center">
-              <div className={`w-20 h-20 rounded-3xl flex items-center justify-center mx-auto mb-8 shadow-xl ${selectedOption?.color} ${selectedOption?.textColor}`}>
-                 <span className="material-symbols-outlined text-4xl animate-pulse">{selectedOption?.icon}</span>
+            {step === 2 && (
+              <div className="space-y-6">
+                <p className="text-sm font-bold text-primary">{selectedOption.title}</p>
+                {isPrompt && (
+                  <FlowField id="phone" label="Customer phone number" kind="phoneKE" placeholder="0712345678" value={form.phone} onChange={setField('phone')} />
+                )}
+                <FlowField id="amount" label="Amount (KES)" kind="amount" placeholder="0.00" value={form.amount} onChange={setField('amount')} error={amountProblem(form.amount)} />
+                <FlowField id="note" label="Note" kind="text" optional maxLength={60} placeholder="What is this for?" value={form.note} onChange={setField('note')} />
               </div>
-              <h3 className="text-2xl font-headline font-bold text-primary mb-3">Step {step}: {steps.find(s => s.id === step)?.label}</h3>
-              <p className="text-on-surface-variant font-medium max-w-sm mx-auto opacity-70 leading-relaxed mb-10">
-                You're requesting money via <strong>{selectedOption?.title}</strong>. This process is currently being finalized.
-              </p>
-              
-              <div className="flex gap-4">
-                 <button 
-                   onClick={() => setStep(step - 1)}
-                   className="flex-1 py-4 bg-slate-50 rounded-2xl text-[11px] font-black uppercase tracking-widest text-slate-400 hover:bg-slate-100 transition-all border border-slate-100"
-                 >
-                   Back
-                 </button>
-                 <button 
-                   onClick={() => {
-                     if (step === 3) {
-                       addNotification({
-                         type: 'notifications',
-                         message: `Payment request for ${selectedOption?.title} has been sent.`,
-                         title: 'Request Sent'
-                       })
-                       navigate('/overview')
-                     } else {
-                       setStep(step + 1)
-                     }
-                   }}
-                   className="flex-1 py-4 bg-[#00351D] text-white rounded-2xl text-[11px] font-black uppercase tracking-widest hover:brightness-110 transition-all shadow-xl"
-                 >
-                   {step === 3 ? 'Confirm & Request' : 'Continue'}
-                 </button>
+            )}
+
+            {step === 3 && !receipt && (
+              <div className="space-y-5">
+                <h3 className="text-xl font-headline font-bold text-primary">Check the details</h3>
+                <FlowSummary rows={summary} />
+                <p className="text-[12px] text-slate-500">This is a demo. {isPrompt ? 'No prompt will be sent to this phone.' : 'The link will be a sample and cannot take payments.'}</p>
               </div>
+            )}
+
+            {receipt && (
+              <FlowDone
+                title={isPrompt ? 'Sample request created' : 'Sample link created'}
+                message={isPrompt ? 'This is a demo, so no prompt was sent to the customer.' : 'This is a demo, so the link cannot take payments.'}
+              >
+                {!isPrompt && (
+                  <div className="flex items-center gap-3 mb-5 p-3 pl-5 rounded-2xl bg-slate-50 border border-slate-200 text-left">
+                    <span className="flex-1 min-w-0 break-all text-[13px] font-bold text-primary">{link}</span>
+                    <button onClick={copyLink} className="shrink-0 py-2.5 px-4 rounded-xl bg-emerald-50 text-emerald-700 text-[11px] font-black uppercase tracking-widest hover:bg-emerald-100 transition-colors">
+                      {copied ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                )}
+                <FlowSummary rows={[...summary, ['Reference', receipt]]} />
+              </FlowDone>
+            )}
+
+            <div className="mt-10 flex gap-4">
+              <button
+                onClick={() => (receipt ? startAgain() : setStep(step - 1))}
+                className="flex-1 py-4 bg-slate-50 rounded-2xl text-[11px] font-black uppercase tracking-widest text-slate-500 hover:bg-slate-100 transition-all border border-slate-100"
+              >
+                {receipt ? 'New request' : 'Back'}
+              </button>
+              <button
+                onClick={() => (receipt ? navigate('/overview') : handleNext())}
+                disabled={!canContinue}
+                className={`flex-1 py-4 rounded-2xl text-[11px] font-black uppercase tracking-widest transition-all ${canContinue ? 'bg-[#00351D] text-white hover:brightness-110 shadow-xl' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}`}
+              >
+                {receipt ? 'Done' : step === 3 ? 'Confirm & Request' : 'Continue'}
+              </button>
             </div>
           </div>
         )}
