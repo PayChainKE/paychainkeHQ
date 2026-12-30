@@ -150,7 +150,7 @@ export default function Wallet() {
                   {hasRealWallet ? (
                     <span className="bg-emerald-500/10 text-emerald-400 px-2.5 py-1.5 rounded-full text-[8px] md:text-[9px] font-black tracking-[0.2em] uppercase border border-emerald-400/20 backdrop-blur-md flex items-center gap-1.5">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse"></span>
-                      Live Testnet
+                      Stellar wallet
                     </span>
                   ) : (
                     <span className="bg-blue-500/10 text-blue-400 px-2.5 py-1.5 rounded-full text-[8px] md:text-[9px] font-black tracking-[0.2em] uppercase border border-blue-400/20 backdrop-blur-md">Stablecoin Assets</span>
@@ -166,7 +166,7 @@ export default function Wallet() {
                 <div
                   onClick={() => {
                     navigator.clipboard.writeText(displayWalletAddress)
-                    addToast({ title: 'Address Copied', message: 'Wallet address copied to clipboard', type: 'success' })
+                    addToast({ title: 'Address Copied', message: "This is a demo wallet, so don't send real USDC to it.", type: 'success' })
                   }}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded-full border border-white/5 cursor-pointer transition-all active:scale-95 group mb-2"
                 >
@@ -188,7 +188,7 @@ export default function Wallet() {
                     onClick={() => setShowStellarConnect((v) => !v)}
                     className="text-[9px] font-bold uppercase tracking-widest text-emerald-400 hover:text-emerald-300 mt-2 underline underline-offset-2"
                   >
-                    Connect real testnet wallet
+                    Connect Stellar wallet
                   </button>
                 )}
               </div>
@@ -348,7 +348,7 @@ export default function Wallet() {
                         <button
                           onClick={() => {
                             navigator.clipboard.writeText(displayWalletAddress)
-                            addToast({ title: 'Address Copied', message: 'Wallet address copied to clipboard', type: 'success' })
+                            addToast({ title: 'Address Copied', message: "This is a demo wallet, so don't send real USDC to it.", type: 'success' })
                           }}
                           className="w-full sm:w-auto px-5 py-3 bg-white border border-outline-variant/10 text-primary rounded-xl text-[10px] font-black uppercase tracking-widest shadow-sm hover:bg-emerald-50 transition-all flex items-center justify-center gap-2 self-stretch sm:self-auto"
                         >

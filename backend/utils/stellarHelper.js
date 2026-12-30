@@ -242,6 +242,44 @@ export const getWalletBalance = async (publicKey) => {
 };
 
 /**
+ * Recent USDC payments received from outside PayChain (not from our own master
+ * wallet), newest first, one row per transaction. Throws if Horizon can't be
+ * reached.
+ * @returns {Promise<Array<{ hash: string, from: string, amount: number, memo: string|null, createdAt: Date }>>}
+ */
+export const getIncomingUsdcPayments = async (publicKey, { limit = 50 } = {}) => {
+  const master = MASTER_SECRET_KEY ? StellarSdk.Keypair.fromSecret(MASTER_SECRET_KEY).publicKey() : null;
+  let records;
+  try {
+    ({ records } = await server.payments().forAccount(publicKey).join('transactions').order('desc').limit(limit).call());
+  } catch (error) {
+    if (error.response?.status === 404) return [];
+    throw error;
+  }
+  const byHash = new Map();
+  for (const op of records) {
+    const isUsdc = op.asset_code === USDC_ASSET_CODE && op.asset_issuer === USDC_ISSUER_ADDRESS;
+    const isPayment = ['payment', 'path_payment_strict_send', 'path_payment_strict_receive'].includes(op.type);
+    if (!isPayment || !isUsdc || op.transaction_successful === false) continue;
+    if (op.to !== publicKey || op.from === publicKey || op.from === master) continue;
+    const seen = byHash.get(op.transaction_hash);
+    if (seen) { seen.amount += parseFloat(op.amount); continue; }
+    byHash.set(op.transaction_hash, {
+      hash: op.transaction_hash, from: op.from, amount: parseFloat(op.amount),
+      memo: op.transaction_attr?.memo ?? null, createdAt: new Date(op.created_at),
+    });
+  }
+  return [...byHash.values()].map((p) => ({ ...p, amount: Math.round(p.amount * 1e7) / 1e7 }));
+};
+
+/** What a customer's Stellar wallet needs to know to pay in our USDC. */
+export const usdcPaymentDetails = () => ({
+  assetCode: USDC_ASSET_CODE,
+  assetIssuer: USDC_ISSUER_ADDRESS,
+  networkPassphrase: NETWORK === 'PUBLIC' ? StellarSdk.Networks.PUBLIC : StellarSdk.Networks.TESTNET,
+});
+
+/**
  * Sweeps USDC from the merchant's wallet back to the Master wallet.
  * @param {string} encryptedSecretKey - The merchant's encrypted Stellar secret key
  * @param {number} amount - The amount in USDC to send

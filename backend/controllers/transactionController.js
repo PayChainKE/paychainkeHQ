@@ -8,7 +8,8 @@ import bcrypt from 'bcryptjs';
 import { initiateAndTrackNcbaStk } from './mpesaController.js';
 import { MerchantLockedError } from '../services/stkSendFailureService.js';
 import { canReceivePayments, merchantBlockedMessage, PAYMENT_ACCEPTANCE_FIELDS, MERCHANT_CANNOT_RECEIVE_MESSAGE } from '../utils/merchantPaymentAcceptance.js';
-import { provisionMerchantWallet, getWalletBalance } from '../utils/stellarHelper.js';
+import { provisionMerchantWallet, usdcPaymentDetails } from '../utils/stellarHelper.js';
+import { recordIncomingUsdc } from '../services/stellarDepositService.js';
 import { swapManually, SettlementError } from '../services/stellarSettlementService.js';
 import { encryptKey } from '../utils/cryptoHelper.js';
 import { getLiveKesToUsdcRate } from '../utils/rateEngine.js';
@@ -532,7 +533,7 @@ export const sendMoney = async (req, res) => {
   }
 };
 
-// @desc    Sync Merchant Wallet Balance from Stellar Blockchain
+// @desc    Record new incoming USDC payments and sync the wallet balance
 // @route   POST /api/transactions/sync-wallet
 // @access  Private
 export const syncWalletBalance = async (req, res) => {
@@ -551,50 +552,15 @@ export const syncWalletBalance = async (req, res) => {
       return res.status(400).json({ error: 'Digital Wallet not activated' });
     }
 
-    let liveBalance;
+    let result;
     try {
-      liveBalance = await getWalletBalance(merchant.stellarPublicKey);
-    } catch {
+      result = await recordIncomingUsdc(merchant);
+    } catch (err) {
+      console.error('⚠️ Could not check for USDC payments:', err.message);
       return res.status(503).json({ error: 'Could not reach the Stellar network. Your last known balance is unchanged.' });
     }
-    const previousBalance = merchant.usdcBalance || 0;
 
-    // If the live on-chain balance is strictly greater, it means an external deposit occurred.
-    // If it's different in any way, sync the DB to match the chain.
-    if (liveBalance !== previousBalance) {
-      // Atomically claim the previousBalance -> liveBalance transition
-      // (conditional update, not a plain merchant.save() read-modify-write).
-      // If two syncs race, only the one that matches the balance it read
-      // succeeds — the loser's claim matches nothing and skips logging a
-      // duplicate "External Deposit" transaction for a credit the winner
-      // already recorded. The final usdcBalance is correct either way
-      // since both writes converge on the same liveBalance value.
-      const claimed = await Merchant.findOneAndUpdate(
-        { _id: merchant._id, usdcBalance: previousBalance },
-        { $set: { usdcBalance: liveBalance } },
-        { new: true }
-      );
-
-      if (claimed && liveBalance > previousBalance) {
-        console.log(`🔄 Syncing ledger for ${merchant.businessName}: ${previousBalance} -> ${liveBalance}`);
-        await Transaction.create({
-          merchantId: merchant._id,
-          accountNumber: merchant.ncbaMerchantCode,
-          type: 'inbound',
-          amount: liveBalance - previousBalance,
-          kesAmount: 0,
-          currency: 'USDC',
-          status: 'completed',
-          reference: 'External Deposit',
-          sender: { name: 'External Wallet', id: 'Blockchain' },
-          recipient: { name: merchant.businessName, id: merchant.stellarPublicKey }
-        });
-      } else if (claimed) {
-        console.log(`🔄 Syncing ledger for ${merchant.businessName}: ${previousBalance} -> ${liveBalance}`);
-      }
-    }
-
-    res.status(200).json({ success: true, usdcBalance: liveBalance });
+    res.status(200).json({ success: true, usdcBalance: result.usdcBalance, payments: result.payments, usdc: usdcPaymentDetails() });
   } catch (error) {
     console.error('❌ Error syncing wallet:', error);
     res.status(500).json({ error: 'Server Error: Failed to sync wallet' });

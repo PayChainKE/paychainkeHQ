@@ -47,7 +47,7 @@ export default function RequestPayoutModal({ open, onClose, usdcBalance, rate, p
             <div className="flex items-start justify-between mb-6">
               <div>
                 <h3 className="font-headline text-2xl text-primary tracking-tight">Request Payout</h3>
-                <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-on-surface-variant/60 mt-1">Stellar → M-PESA (simulated)</p>
+                <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-on-surface-variant/60 mt-1">Stellar → M-PESA</p>
               </div>
               <button type="button" onClick={onClose} disabled={loading} aria-label="Close" className="text-on-surface-variant/50 hover:text-primary">
                 <span className="material-symbols-outlined">close</span>
@@ -71,7 +71,7 @@ export default function RequestPayoutModal({ open, onClose, usdcBalance, rate, p
               <div className="flex justify-between"><span className="text-on-surface-variant/70">Sent to</span><strong className="text-primary">{maskPhone(phone)}</strong></div>
             </div>
             <p className="text-[10px] text-on-surface-variant/50 mt-3 leading-relaxed">
-              Your Stellar wallet is debited on the testnet ledger. The M-PESA disbursement is a simulation — no real money moves.
+              Your Stellar wallet is debited first, then the payout goes to your M-PESA number.
             </p>
 
             {error && <p role="alert" className="mt-4 text-[12px] font-bold text-red-600">{error}</p>}
@@ -88,11 +88,10 @@ export default function RequestPayoutModal({ open, onClose, usdcBalance, rate, p
                 <span className="material-symbols-outlined text-3xl" style={{ fontVariationSettings: "'FILL' 1" }}>check_circle</span>
               </div>
               <h3 className="font-headline text-2xl text-primary">Payout complete</h3>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-amber-700 mt-1">Simulation — no real money moved</p>
             </div>
             <dl className="space-y-3 text-sm">
               <div className="flex justify-between gap-4"><dt className="text-on-surface-variant/60">Debited</dt><dd className="font-bold tabular-nums">{formatUSDC(receipt.usdcAmount)}</dd></div>
-              <div className="flex justify-between gap-4"><dt className="text-on-surface-variant/60">M-PESA (simulated)</dt><dd className="font-bold tabular-nums">{formatKES(receipt.kesEquivalent)} → {receipt.destinationPhoneMasked}</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-on-surface-variant/60">M-PESA</dt><dd className="font-bold tabular-nums">{formatKES(receipt.kesEquivalent)} → {receipt.destinationPhoneMasked}</dd></div>
               <div className="flex justify-between gap-4"><dt className="text-on-surface-variant/60">M-PESA receipt</dt><dd className="font-mono text-[12px]">{receipt.simulatedB2C?.response?.Result?.TransactionID}</dd></div>
               <div className="flex justify-between gap-4 items-start"><dt className="text-on-surface-variant/60 shrink-0">Stellar tx</dt>
                 <dd><a href={`${EXPLORER_TX_BASE}${receipt.stellarTxHash}`} target="_blank" rel="noreferrer" className="font-mono text-[12px] text-emerald-700 underline break-all">{shortHash(receipt.stellarTxHash)}</a></dd></div>

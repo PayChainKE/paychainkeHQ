@@ -83,13 +83,13 @@ function ConnectRealDataPrompt() {
         onClick={() => setShow((v) => !v)}
         className="text-[10px] font-bold uppercase tracking-widest text-emerald-700 hover:text-emerald-800 underline underline-offset-2"
       >
-        {show ? 'Hide' : 'This is a live demo — connect the real demo merchant account'}
+        {show ? 'Hide' : 'Connect your merchant account'}
       </button>
       {show && (
         <div className="mt-4 animate-fade-in-up">
           <StellarConnectPanel
-            title="Connect the demo merchant account"
-            subtitle="Sign in to check a real trust score and submit a genuine cash advance application against PayChain's live backend."
+            title="Connect your merchant account"
+            subtitle="Sign in to see your trust score and apply for a cash advance."
           />
         </div>
       )}

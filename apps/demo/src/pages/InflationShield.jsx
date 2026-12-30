@@ -136,7 +136,7 @@ export default function InflationShield() {
                 <div className="relative z-10 flex items-center justify-between">
                   <div>
                     <p className="text-[10px] md:text-[11px] text-blue-300 font-bold uppercase tracking-[0.2em] mb-2">Shield Protection</p>
-                    <h4 className="text-[10px] md:text-[11px] text-white/40 font-bold uppercase tracking-widest mb-1">USDC Assets (Stellar Testnet)</h4>
+                    <h4 className="text-[10px] md:text-[11px] text-white/40 font-bold uppercase tracking-widest mb-1">USDC Assets</h4>
                     <p className={`font-headline text-2xl md:text-3xl lg:text-4xl tracking-tighter tabular-nums text-white transition-all duration-300 ${!showAmounts && 'blur-md'}`}>{formatUSDC(usdcBalance)}</p>
                   </div>
                   <div className="w-12 h-12 md:w-16 md:h-16 rounded-2xl md:rounded-3xl bg-white/10 flex items-center justify-center text-blue-300 border border-white/10 backdrop-blur-md shrink-0">
@@ -176,7 +176,7 @@ export default function InflationShield() {
                 <div className="relative z-10 mb-6 md:mb-10 flex items-center justify-between">
                   <div>
                     <h3 className="font-headline text-2xl md:text-3xl text-white tracking-tight">Swap Engine</h3>
-                    <p className="text-[9px] md:text-[10px] text-emerald-400 font-bold uppercase tracking-[0.2em] mt-1">Real Stellar Testnet Settlement</p>
+                    <p className="text-[9px] md:text-[10px] text-emerald-400 font-bold uppercase tracking-[0.2em] mt-1">Settled on Stellar</p>
                   </div>
                   <div className="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center backdrop-blur-md">
                     <span className="material-symbols-outlined text-white/70 text-sm">currency_exchange</span>
@@ -250,7 +250,7 @@ export default function InflationShield() {
                 <div className="relative z-10 mt-8 space-y-3 pt-6 border-t border-white/10">
                   <div className="flex justify-between text-xs font-bold">
                     <span className="text-white/70">Settlement</span>
-                    <span className="text-emerald-400">Real Stellar testnet transaction</span>
+                    <span className="text-emerald-400">Stellar</span>
                   </div>
                 </div>
 
@@ -273,7 +273,7 @@ export default function InflationShield() {
                 {historyLoading ? (
                   <div className="p-10 text-center text-[12px] text-on-surface-variant/50">Loading…</div>
                 ) : swapHistory.length === 0 ? (
-                  <div className="p-10 text-center text-[12px] text-on-surface-variant/50">No swaps yet — run one above to see it here with a real testnet transaction hash.</div>
+                  <div className="p-10 text-center text-[12px] text-on-surface-variant/50">No swaps yet. Make one above to see it here with its Stellar transaction.</div>
                 ) : (
                   <>
                     {/* Desktop Table View */}

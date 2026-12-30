@@ -186,7 +186,7 @@ export default function Login() {
               <div className="mb-8 lg:mb-10">
                  <h3 className="font-headline text-3xl lg:text-5xl text-primary tracking-tight font-black">Sign in</h3>
                  <p className="text-on-surface-variant font-medium mt-2 opacity-70">
-                   Enter credentials provided during onboarding.
+                   Welcome to the PayChain product demo.
                  </p>
               </div>
 
