@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -95,8 +95,10 @@ function Stat({ label, value, format = num, note }: { label: string; value: numb
   );
 }
 
-function ChartTooltip({ active, payload, label, format }: any) {
-  if (!active || !payload?.length) return null;
+type TooltipProps = { active?: boolean; payload?: { value: number }[]; label?: string; format: (n: number) => string };
+
+function ChartTooltip({ active, payload, label, format }: TooltipProps) {
+  if (!active || !payload?.length || !label) return null;
   return (
     <div className={`rounded-md border bg-white px-3 py-2 text-sm dark:bg-slate-900 ${RULE}`}>
       <div className={`font-medium ${INK}`}>{monthLabel(label)}</div>
@@ -128,7 +130,7 @@ function MonthlyChart({ title, data, dataKey, format, tick, yWidth }: {
 }
 
 function StellarLedger({ data, now }: { data: NonNullable<Stats['stellarTestnet']>; now: number }) {
-  const rows = data.latest ?? [];
+  const rows = useMemo(() => data.latest ?? [], [data.latest]);
   // Highlight rows that arrive while the page is open, not the first load.
   const seen = useRef<Set<string> | null>(null);
   const isNew = (hash: string) => seen.current !== null && !seen.current.has(hash);
