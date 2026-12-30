@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
 } from 'recharts';
-import { Activity, ArrowDownLeft, ArrowUpRight, BadgeCheck, Building2, Globe2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowUpRight, BadgeCheck, Building2, Globe2, RefreshCw, ShieldCheck, Users } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import api from '@/lib/api';
@@ -24,6 +24,7 @@ type Stats = {
   merchants: { registered: number; verified: number; activeLast30Days: number; stellarWallets: number };
   lifetime: {
     paymentVolume: number; collected: number; paidOut: number; transactions: number;
+    customersServed?: number; // absent until the matching backend is deployed
     usdcConversions: number; usdcConverted: number;
   };
   last30Days: { paymentVolume: number; transactions: number; volumeGrowthPct: number | null };
@@ -99,6 +100,10 @@ export default function Traction(): JSX.Element {
 
   const monthly = useMemo(() => stats?.monthly ?? [], [stats]);
   const growth = stats?.last30Days.volumeGrowthPct;
+  const hasCustomers = !!stats?.lifetime.customersServed;
+  const activeTile = stats && (
+    <StatTile icon={BadgeCheck} label="Active merchants (30 days)" value={stats.merchants.activeLast30Days.toLocaleString('en-KE')} sub="Transacted in the last 30 days" />
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
@@ -156,14 +161,17 @@ export default function Traction(): JSX.Element {
                 <StatTile icon={Activity} label="Payment volume processed" value={compactKes(stats.lifetime.paymentVolume)} sub={kes(stats.lifetime.paymentVolume)} />
                 <StatTile icon={ArrowDownLeft} label="Transactions" value={stats.lifetime.transactions.toLocaleString('en-KE')} sub="Completed collections & payouts" />
                 <StatTile icon={Building2} label="Registered merchants" value={stats.merchants.registered.toLocaleString('en-KE')} sub={`${stats.merchants.verified.toLocaleString('en-KE')} KYC-verified`} />
-                <StatTile icon={BadgeCheck} label="Active merchants (30 days)" value={stats.merchants.activeLast30Days.toLocaleString('en-KE')} sub="Transacted in the last 30 days" />
+                {hasCustomers ? (
+                  <StatTile icon={Users} label="Customers served" value={stats.lifetime.customersServed!.toLocaleString('en-KE')} sub="Unique customers who paid a merchant" />
+                ) : activeTile}
               </div>
             </section>
 
             {/* Secondary metrics */}
             <section aria-labelledby="secondary" className="mt-4">
               <h2 id="secondary" className="sr-only">Last 30 days and Stellar</h2>
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className={`grid gap-4 sm:grid-cols-2 ${hasCustomers ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+                {hasCustomers && activeTile}
                 <StatTile
                   icon={ArrowUpRight}
                   label="Volume, last 30 days"
@@ -265,6 +273,9 @@ export default function Traction(): JSX.Element {
               <ul className="space-y-3 text-sm text-slate-600 lg:col-span-2 dark:text-slate-300">
                 <li><strong className="text-slate-900 dark:text-white">Only completed money movement.</strong> Pending and failed transactions are excluded.</li>
                 <li><strong className="text-slate-900 dark:text-white">No double counting.</strong> Volume is customer collections plus merchant payouts. Internal legs — settlements, FX swaps and top-ups — are not added on top.</li>
+                {hasCustomers && (
+                  <li><strong className="text-slate-900 dark:text-white">Each customer counts once.</strong> Customers served is the number of different payers, however many times they paid. Payments with no identifiable payer are left out.</li>
+                )}
                 {!!stats.stellarTestnet?.paymentsRecorded && (
                   <li><strong className="text-slate-900 dark:text-white">Stellar records are copies.</strong> They run on testnet and add nothing to volume or transaction counts.</li>
                 )}

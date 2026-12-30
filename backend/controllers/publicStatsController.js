@@ -40,6 +40,17 @@ let cacheExpiresAt = 0;
 // merchants, never real money. Excluded from every count below.
 const REAL_MERCHANT = { isDemoMerchant: { $ne: true }, isAppReviewAccount: { $ne: true } };
 
+// Payer ids are stored as 0712…, 254712… or +254712… depending on the channel,
+// so phones are compared on their last 9 digits. Payments with no payer, or a
+// masked number, can't be told apart and are left out rather than guessed at.
+export const countUniquePayers = (ids) => new Set(ids.map((id) => {
+  const raw = String(id ?? '').trim();
+  if (/^G[A-Z2-7]{55}$/.test(raw)) return raw; // Stellar wallet
+  if (!/^[+\d\s()-]+$/.test(raw)) return null;
+  const digits = raw.replace(/\D/g, '');
+  return /^(?:254|0)?[17]\d{8}$/.test(digits) ? digits.slice(-9) : null;
+}).filter(Boolean)).size;
+
 async function computeStats() {
   const now = new Date();
   const testMerchantIds = await Merchant.distinct('_id', {
@@ -68,6 +79,7 @@ async function computeStats() {
     monthlyAgg,
     monthlyActiveAgg,
     stellarTestnet,
+    payerIds,
   ] = await Promise.all([
     Merchant.countDocuments({ ...REAL_MERCHANT, status: { $ne: 'locked' } }),
     Merchant.countDocuments({ ...REAL_MERCHANT, status: { $ne: 'locked' }, isVerified: true }),
@@ -122,6 +134,10 @@ async function computeStats() {
       { $group: { _id: '$_id.month', activeMerchants: { $sum: 1 } } },
     ]),
     getShadowTotals(testMerchantIds),
+    Transaction.aggregate([
+      { $match: { ...paymentMatch(LIVE_DATA_CUTOFF), type: { $in: COLLECTION_TYPES } } },
+      { $group: { _id: '$sender.id' } },
+    ]),
   ]);
 
   const activeByMonth = new Map(monthlyActiveAgg.map((r) => [r._id, r.activeMerchants]));
@@ -153,6 +169,7 @@ async function computeStats() {
       collected: Math.round(lifetimeAgg[0]?.collected || 0),
       paidOut: Math.round(lifetimeAgg[0]?.paidOut || 0),
       transactions: lifetimeAgg[0]?.count || 0,
+      customersServed: countUniquePayers(payerIds.map((r) => r._id)),
       usdcConversions: fxAgg[0]?.count || 0,
       usdcConverted: Number((fxAgg[0]?.usdc || 0).toFixed(2)),
     },
