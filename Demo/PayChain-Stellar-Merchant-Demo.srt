@@ -1,0 +1,259 @@
+1
+00:00:03,361 --> 00:00:05,717
+Karibu to PayChain! In this product demo,
+
+2
+00:00:05,717 --> 00:00:10,887
+I will show you how your business can get paid in shillings,
+
+3
+00:00:10,887 --> 00:00:14,782
+and automatically keep part of every sale in digital dollars.
+
+4
+00:00:14,991 --> 00:00:18,116
+So, what is a digital dollar?
+
+5
+00:00:18,116 --> 00:00:23,587
+It is called USDC, and it is designed to stay at the value of one US dollar.
+
+6
+00:00:23,791 --> 00:00:28,634
+If the shilling weakens, your digital dollars buy more shillings.
+
+7
+00:00:28,634 --> 00:00:32,319
+If the shilling gets stronger, they buy fewer.
+
+8
+00:00:32,319 --> 00:00:36,837
+So the idea is simple: keep what you need for daily business in shillings,
+
+9
+00:00:36,837 --> 00:00:39,145
+and set a little aside in dollars.
+
+10
+00:00:39,505 --> 00:00:46,848
+Let us see it in action. Meet Amani Fresh Foods, a grocery business in Nairobi.
+
+11
+00:00:46,848 --> 00:00:51,952
+PayChain works like any other dashboard, on your laptop and on your phone.
+
+12
+00:00:51,952 --> 00:00:54,468
+They sign in with their email and password.
+
+13
+00:00:54,504 --> 00:00:55,361
+Here is their digital wallet.
+
+14
+00:00:55,361 --> 00:01:00,168
+Digital dollars on one side, and shillings on the other.
+
+15
+00:01:00,168 --> 00:01:06,730
+The Stellar wallet is already set up for them, so there is no crypto app to install,
+
+16
+00:01:06,730 --> 00:01:08,907
+and no secret phrase to write down.
+
+17
+00:01:09,114 --> 00:01:12,239
+Now we open Inflation Shield.
+
+18
+00:01:12,239 --> 00:01:17,264
+Amani has forty five thousand shillings, and no digital dollars yet.
+
+19
+00:01:17,264 --> 00:01:18,699
+Let us change that.
+
+20
+00:01:18,919 --> 00:01:21,549
+This is the settlement rule.
+
+21
+00:01:21,549 --> 00:01:26,366
+It decides what happens to every M-PESA payment that comes in.
+
+22
+00:01:26,366 --> 00:01:29,416
+We switch it on, and slide to twenty percent.
+
+23
+00:01:29,622 --> 00:01:33,085
+The page shows exactly what that means.
+
+24
+00:01:33,085 --> 00:01:37,929
+If a customer pays ten thousand shillings, eight thousand stays in shillings,
+
+25
+00:01:37,929 --> 00:01:41,119
+and two thousand goes to digital dollars.
+
+26
+00:01:41,119 --> 00:01:45,588
+We save, and that is it. You only set it once.
+
+27
+00:01:45,805 --> 00:01:50,453
+Now, a customer pays ten thousand shillings by M-PESA.
+
+28
+00:01:50,453 --> 00:01:53,669
+The full amount is credited first.
+
+29
+00:01:53,669 --> 00:01:59,034
+Then, on its own, the system converts the twenty percent on Stellar.
+
+30
+00:01:59,034 --> 00:02:01,172
+Amani does not touch anything.
+
+31
+00:02:01,287 --> 00:02:06,313
+And there it is. Eight thousand shillings added to the shilling balance,
+
+32
+00:02:06,313 --> 00:02:10,599
+and just over fifteen digital dollars, now sitting in the Stellar wallet.
+
+33
+00:02:10,807 --> 00:02:14,958
+Every automatic conversion appears in the settlement statement, with the date,
+
+34
+00:02:14,958 --> 00:02:21,288
+the amount in shillings, the amount in dollars, and a Stellar transaction code.
+
+35
+00:02:21,288 --> 00:02:23,947
+You can download it all for your accountant.
+
+36
+00:02:24,151 --> 00:02:27,614
+And you do not have to take our word for it.
+
+37
+00:02:27,614 --> 00:02:31,052
+Open that code on Stellar Expert, a public website,
+
+38
+00:02:31,052 --> 00:02:34,242
+and anyone can confirm the transaction.
+
+39
+00:02:34,242 --> 00:02:37,614
+That is the benefit of a public blockchain.
+
+40
+00:02:37,614 --> 00:02:40,012
+The record is open for everyone to see.
+
+41
+00:02:40,222 --> 00:02:43,438
+You can also convert whenever you choose.
+
+42
+00:02:43,438 --> 00:02:49,154
+Say it was a good week, and Amani wants to set aside five thousand shillings more.
+
+43
+00:02:49,154 --> 00:02:52,828
+Type the amount, see what you will receive, and confirm.
+
+44
+00:02:52,984 --> 00:02:56,707
+The transaction is now being settled on Stellar.
+
+45
+00:02:56,707 --> 00:03:00,757
+We wait a few seconds while the network confirms it.
+
+46
+00:03:00,757 --> 00:03:04,770
+And done. The new balance is already showing.
+
+47
+00:03:04,974 --> 00:03:07,903
+But what if you need the money back?
+
+48
+00:03:07,903 --> 00:03:12,304
+Tap Request Payout, enter the amount, here twenty digital dollars,
+
+49
+00:03:12,304 --> 00:03:15,575
+and you see how many shillings you will get, before you agree.
+
+50
+00:03:15,529 --> 00:03:21,271
+The digital dollars leave the wallet on Stellar, and the shillings are sent to M-PESA.
+
+51
+00:03:21,271 --> 00:03:24,528
+And you get a full receipt, to keep for your records.
+
+52
+00:03:28,428 --> 00:03:33,077
+Your customers can also pay you directly in digital dollars.
+
+53
+00:03:33,077 --> 00:03:36,957
+Choose Request Money, then Digital Dollars.
+
+54
+00:03:36,957 --> 00:03:40,397
+Enter the amount, here twenty five, and confirm.
+
+55
+00:03:40,516 --> 00:03:44,683
+The customer scans this code with their own Stellar wallet.
+
+56
+00:03:44,683 --> 00:03:49,332
+The page watches for the payment, and confirms it when it arrives.
+
+57
+00:03:49,332 --> 00:03:51,951
+The dollars go straight to Amani's wallet.
+
+58
+00:03:57,605 --> 00:04:02,552
+So, to recap. Set your percentage once.
+
+59
+00:04:02,552 --> 00:04:07,188
+Get paid as usual, in shillings or in digital dollars.
+
+60
+00:04:07,188 --> 00:04:10,144
+Your dollars build up on their own.
+
+61
+00:04:10,144 --> 00:04:13,151
+Check every transaction in public.
+
+62
+00:04:13,151 --> 00:04:16,943
+And change the rule, or switch it off, any time you want.
+
+63
+00:04:17,200 --> 00:04:23,137
+PayChain. Digital dollars from every sale, with you in control.
+
+64
+00:04:23,137 --> 00:04:28,124
+If you would like your business to be among the first, talk to us today.
+
+65
+00:04:28,124 --> 00:04:30,288
+Asante sana, and karibu.
