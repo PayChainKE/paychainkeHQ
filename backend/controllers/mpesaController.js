@@ -35,6 +35,7 @@ import { publicDeveloperPayment } from '../utils/developerPaymentView.js';
 import { dispatchDeveloperEvent } from '../services/webhookDeliveryService.js';
 import { wasAlreadyCreditedByOtherNcbaFeed } from '../services/ncbaLedgerService.js';
 import { debitAvailableBalance } from '../utils/availableBalance.js';
+import { logPaymentNotification } from '../services/stellarHealthService.js';
 import { scheduleSettlementSplit } from '../services/stellarSettlementService.js';
 import { mobileDestination, paybillTillDestination } from '../utils/transactionDestination.js';
 
@@ -347,6 +348,7 @@ export async function resolveStkOutcome(stkReq, { succeeded, receipt, resultDesc
             );
             // Stellar pilot merchants only — detached, after the credit.
             scheduleSettlementSplit(updatedMerchant, merchantNetSettlement, receipt);
+            logPaymentNotification(updatedMerchant, { source: 'mpesa', reference: receipt, kesAmount: merchantNetSettlement, outcome: 'credited' });
 
             // kesAmount is deliberately the BASE bill, not the inflated
             // total — this is the same basis the automatic Transaction
@@ -602,7 +604,10 @@ export async function resolveStkOutcome(stkReq, { succeeded, receipt, resultDesc
 
           // Stellar pilot merchants only — detached, after the credit. A
           // merchant topping up their own wallet is not an incoming payment.
-          if (!isSelfFunding) scheduleSettlementSplit(updatedMerchant, merchantCredit, receipt);
+          if (!isSelfFunding) {
+            scheduleSettlementSplit(updatedMerchant, merchantCredit, receipt);
+            logPaymentNotification(updatedMerchant, { source: 'mpesa', reference: receipt, kesAmount: merchantCredit, outcome: 'credited' });
+          }
 
           createNotification({
             merchantId: merchant._id,

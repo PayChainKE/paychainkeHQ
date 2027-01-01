@@ -2,6 +2,7 @@ import * as StellarSdk from '@stellar/stellar-sdk';
 import axios from 'axios';
 import dotenv from 'dotenv';
 import { decryptKey } from './cryptoHelper.js';
+import { emitNetworkEvent, submitOnce, withHorizon } from './horizonClient.js';
 
 dotenv.config();
 
@@ -20,7 +21,6 @@ export const USDC_ISSUER_ADDRESS = process.env.USDC_ISSUER_ADDRESS || 'GCCS5HLSM
 const NETWORK = STELLAR_NETWORK;
 const MASTER_SECRET_KEY = process.env.PAYCHAIN_MASTER_SECRET_KEY;
 
-const server = new StellarSdk.Horizon.Server(HORIZON_URL);
 const usdcAsset = new StellarSdk.Asset(USDC_ASSET_CODE, USDC_ISSUER_ADDRESS);
 
 /**
@@ -52,11 +52,11 @@ export const provisionMerchantWallet = async () => {
   // Establish a trustline to the USDC issuer
   console.log(`🔗 Establishing USDC trustline (issuer ${USDC_ISSUER_ADDRESS.slice(0,8)}...)...`);
   try {
-    const account = await server.loadAccount(publicKey);
+    const account = await withHorizon((server) => server.loadAccount(publicKey));
     const networkPassphrase = NETWORK === 'PUBLIC' ? StellarSdk.Networks.PUBLIC : StellarSdk.Networks.TESTNET;
 
     const transaction = new StellarSdk.TransactionBuilder(account, {
-      fee: await server.fetchBaseFee(),
+      fee: String(await suggestFee()),
       networkPassphrase,
     })
     .addOperation(StellarSdk.Operation.changeTrust({ asset: usdcAsset }))
@@ -64,7 +64,7 @@ export const provisionMerchantWallet = async () => {
     .build();
 
     transaction.sign(pair);
-    await server.submitTransaction(transaction);
+    await submitOnce(transaction);
     console.log(`✅ Trustline established.`);
 
   } catch (error) {
@@ -104,9 +104,9 @@ const EXPIRY_MARGIN_MS = 10_000;
  *  time bounds so it never can be), or 'unknown' (may still land).
  * Throws if Horizon can't be reached.
  */
-export const lookupTransaction = async (hash, expiresAt) => {
-  // Ledger time is read BEFORE the lookup: a 404 that follows a ledger closed
-  // after the expiry is conclusive, the other order would not be.
+export const lookupTransaction = (hash, expiresAt) => withHorizon(async (server) => {
+  // Ledger time is read BEFORE the lookup, and from the same server: a 404 that
+  // follows a ledger closed after the expiry is conclusive, otherwise not.
   const latest = await server.ledgers().order('desc').limit(1).call();
   const ledgerTime = new Date(latest.records[0].closed_at).getTime();
   try {
@@ -116,25 +116,57 @@ export const lookupTransaction = async (hash, expiresAt) => {
     if (error.response?.status !== 404) throw error;
     return ledgerTime > new Date(expiresAt).getTime() + EXPIRY_MARGIN_MS ? 'expired' : 'unknown';
   }
+});
+
+const readTransaction = (hash) => withHorizon((server) => server.transactions().transaction(hash).call());
+
+/** The fee the network charged for a transaction, in XLM. */
+export const getFeeCharged = async (hash) => Number((await readTransaction(hash)).fee_charged) / 1e7;
+
+/**
+ * The hash a confirmed transaction is listed under. A fee-bumped transaction
+ * gets a new one, while we recorded the original (both find it on Horizon).
+ */
+export const getFinalHash = async (hash) => (await readTransaction(hash)).hash;
+
+// ── Fees ────────────────────────────────────────────────────────────────
+// Amounts are stroops (1 XLM = 10,000,000) per operation.
+const MIN_FEE = 100;
+const MAX_FEE = Math.max(MIN_FEE, Number(process.env.STELLAR_MAX_FEE_STROOPS) || 100_000);
+// Stellar only replaces a waiting transaction when the new fee is at least ten
+// times the old one.
+const FEE_BUMP_FACTOR = 10;
+
+/** The minimum while the network is quiet, what others are bidding once it is filling up. */
+export const suggestFee = async () => {
+  try {
+    const stats = await withHorizon((server) => server.feeStats());
+    const base = Number(stats.last_ledger_base_fee) || MIN_FEE;
+    const busy = Number(stats.ledger_capacity_usage) >= 0.5;
+    return Math.min(MAX_FEE, Math.max(MIN_FEE, base, busy ? Number(stats.max_fee?.p80) || 0 : 0));
+  } catch {
+    return MIN_FEE; // too low is fine: it is raised by a fee bump
+  }
 };
 
 /**
- * Builds, signs and submits a one-operation transaction, returning its hash
- * once it is on the ledger.
+ * Builds, signs and submits one transaction holding these operations, returning
+ * its hash once it is on the ledger.
  *
  * hooks.onPrepared({ hash, expiresAt }) is awaited before each new transaction
  * is sent, so the caller can record it; if it throws, nothing is sent.
  * hooks.isCancelled() stops the confirmation loop once the caller gave up.
  */
-const submitTracked = async (keypair, operation, { onPrepared, isCancelled = () => false } = {}) => {
+const submitTracked = async (keypair, operations, { onPrepared, isCancelled = () => false } = {}, memo = null) => {
   const networkPassphrase = NETWORK === 'PUBLIC' ? StellarSdk.Networks.PUBLIC : StellarSdk.Networks.TESTNET;
 
   for (let attempt = 1; ; attempt++) {
-    const account = await server.loadAccount(keypair.publicKey());
-    const transaction = new StellarSdk.TransactionBuilder(account, {
-      fee: await server.fetchBaseFee(),
-      networkPassphrase,
-    }).addOperation(operation).setTimeout(30).build();
+    const account = await withHorizon((server) => server.loadAccount(keypair.publicKey()));
+    let fee = await suggestFee();
+    const builder = new StellarSdk.TransactionBuilder(account, { fee: String(fee), networkPassphrase });
+    operations.forEach((op) => builder.addOperation(op));
+    if (memo) builder.addMemo(StellarSdk.Memo.text(memo));
+    const transaction = builder.setTimeout(30).build();
     transaction.sign(keypair);
 
     const hash = Buffer.from(transaction.hash()).toString('hex');
@@ -143,7 +175,7 @@ const submitTracked = async (keypair, operation, { onPrepared, isCancelled = () 
 
     let submitError;
     try {
-      return (await server.submitTransaction(transaction)).hash;
+      return (await submitOnce(transaction)).hash;
     } catch (error) {
       const codes = resultCodes(error);
       // Rejected outright because the sequence number was already used: this
@@ -152,26 +184,48 @@ const submitTracked = async (keypair, operation, { onPrepared, isCancelled = () 
         await sleep(1500);
         continue;
       }
-      if (codes) throw error;
+      if (codes && codes.transaction !== 'tx_insufficient_fee') throw error;
       submitError = error;
     }
 
-    // No verdict (timeout, dropped connection): it may have landed. Only ever
-    // re-send this same signed transaction, which can't be applied twice, and
-    // trust the ledger rather than the errors that re-sending returns.
-    console.warn(`⚠️ No confirmation for Stellar tx ${hash} (${submitError.message}). Checking the ledger...`);
+    // From here on only this same signed transaction is ever sent again, as it
+    // is or wrapped in a fee bump (same sequence number either way), so it can't
+    // be applied twice. The ledger is trusted, not the errors that re-sending
+    // returns.
+    const feeTooLow = (error) => resultCodes(error)?.transaction === 'tx_insufficient_fee';
+    const bumpAndSend = async () => {
+      fee = Math.min(MAX_FEE, fee * FEE_BUMP_FACTOR);
+      const bump = StellarSdk.TransactionBuilder.buildFeeBumpTransaction(keypair, String(fee), transaction, networkPassphrase);
+      bump.sign(keypair);
+      emitNetworkEvent('fee_bump', { hash, feePerOperation: fee });
+      return submitOnce(bump);
+    };
+    let bumpNow = feeTooLow(submitError);
+    let waited = 0;
+    if (!bumpNow) console.warn(`⚠️ No confirmation for Stellar tx ${hash} (${submitError.message}). Checking the ledger...`);
     while (!isCancelled() && Date.now() < expiresAt.getTime() + 2 * EXPIRY_MARGIN_MS) {
-      await sleep(1500);
-      const outcome = await lookupTransaction(hash, expiresAt).catch(() => 'unknown');
-      if (outcome === 'success') return hash;
-      if (outcome === 'failed') throw new Error('rejected on the ledger: tx_failed');
-      if (outcome === 'expired') throw new Error('expired without landing: tx_too_late');
+      if (!bumpNow) {
+        await sleep(1500);
+        waited++;
+        const outcome = await lookupTransaction(hash, expiresAt).catch(() => 'unknown');
+        if (outcome === 'success') return getFinalHash(hash).catch(() => hash);
+        if (outcome === 'failed') throw new Error('rejected on the ledger: tx_failed');
+        if (outcome === 'expired') throw new Error('expired without landing: tx_too_late');
+      }
       if (!isCancelled() && Date.now() < expiresAt.getTime()) {
-        const resent = await server.submitTransaction(transaction).catch(() => null);
-        if (resent) return resent.hash;
+        // Still missing after about two ledgers: offer a higher fee.
+        const bump = (bumpNow || waited % 6 === 0) && fee < MAX_FEE;
+        bumpNow = false;
+        try {
+          return (await (bump ? bumpAndSend() : submitOnce(transaction))).hash;
+        } catch (error) {
+          bumpNow = feeTooLow(error) && fee < MAX_FEE;
+        }
       }
     }
-    throw submitError;
+    // Not submitError: it may say "fee too low", which would read as proof that
+    // nothing landed, when a fee-bumped copy still could have.
+    throw new Error('The Stellar network has not confirmed this yet.');
   }
 };
 
@@ -184,6 +238,7 @@ const submitTracked = async (keypair, operation, { onPrepared, isCancelled = () 
  */
 // Stellar only accepts amounts with up to 7 decimal places.
 const toStellarAmount = (n) => parseFloat(n).toFixed(7);
+const usdcPayment = (destination, amount) => StellarSdk.Operation.payment({ destination, asset: usdcAsset, amount });
 
 export const settleInflationShield = async (destinationPublicKey, amount, hooks) => {
   if (!MASTER_SECRET_KEY) throw new Error('PAYCHAIN_MASTER_SECRET_KEY is not set.');
@@ -195,11 +250,7 @@ export const settleInflationShield = async (destinationPublicKey, amount, hooks)
 
   try {
     console.log(`🚀 Sending ${stellarAmount} USDC (issuer ${USDC_ISSUER_ADDRESS.slice(0,8)}) → ${destinationPublicKey}`);
-    const hash = await submitTracked(masterKeypair, StellarSdk.Operation.payment({
-      destination: destinationPublicKey,
-      asset: usdcAsset,
-      amount: stellarAmount,
-    }), hooks);
+    const hash = await submitTracked(masterKeypair, [usdcPayment(destinationPublicKey, stellarAmount)], hooks);
 
     console.log(`✅ Settlement hash: ${hash}`);
     return hash;
@@ -218,6 +269,33 @@ export const settleInflationShield = async (destinationPublicKey, amount, hooks)
   }
 };
 
+/** Stellar's own limit on operations in one transaction. */
+export const MAX_BATCH_OPERATIONS = 100;
+
+/**
+ * Pays many merchants in one transaction from the master wallet. All of it lands
+ * or none of it does. On a rejection, err.badOperations lists the positions of
+ * the payments that caused it (a wallet that can't receive USDC, for example).
+ * @param {Array<{ destination: string, amount: number }>} payments
+ * @param {string} memo - Written on the transaction (up to 28 characters)
+ */
+export const settleBatch = async (payments, memo, hooks) => {
+  if (!MASTER_SECRET_KEY) throw new Error('PAYCHAIN_MASTER_SECRET_KEY is not set.');
+  if (!payments.length || payments.length > MAX_BATCH_OPERATIONS) throw new Error(`A batch holds 1 to ${MAX_BATCH_OPERATIONS} payments.`);
+  const operations = payments.map((p) => usdcPayment(p.destination, toStellarAmount(p.amount)));
+  try {
+    return await submitTracked(StellarSdk.Keypair.fromSecret(MASTER_SECRET_KEY), operations, hooks, memo);
+  } catch (error) {
+    const codes = resultCodes(error);
+    const ours = ['op_success', 'op_underfunded', 'op_src_no_trust', 'op_src_not_authorized'];
+    const wrapped = new Error(codes?.operations?.includes('op_underfunded')
+      ? 'Master wallet has insufficient USDC balance.'
+      : `Batch settlement failed (${JSON.stringify(codes) || error.message}).`);
+    wrapped.badOperations = (codes?.operations || []).flatMap((c, i) => (ours.includes(c) ? [] : [{ index: i, code: c }]));
+    throw wrapped;
+  }
+};
+
 /**
  * Fetches the real-time USDC balance for a given public key. Throws if it
  * can't be read: "unknown" must never be mistaken for an empty wallet. An
@@ -227,7 +305,7 @@ export const settleInflationShield = async (destinationPublicKey, amount, hooks)
  */
 export const getWalletBalance = async (publicKey) => {
   try {
-    const account = await server.loadAccount(publicKey);
+    const account = await withHorizon((server) => server.loadAccount(publicKey));
     const balance = account.balances.find(b => 
       b.asset_type === 'credit_alphanum4' && 
       b.asset_code === USDC_ASSET_CODE && 
@@ -251,7 +329,7 @@ export const getIncomingUsdcPayments = async (publicKey, { limit = 50 } = {}) =>
   const master = MASTER_SECRET_KEY ? StellarSdk.Keypair.fromSecret(MASTER_SECRET_KEY).publicKey() : null;
   let records;
   try {
-    ({ records } = await server.payments().forAccount(publicKey).join('transactions').order('desc').limit(limit).call());
+    ({ records } = await withHorizon((server) => server.payments().forAccount(publicKey).join('transactions').order('desc').limit(limit).call()));
   } catch (error) {
     if (error.response?.status === 404) return [];
     throw error;
@@ -298,11 +376,7 @@ export const swapUsdcToKesOnChain = async (encryptedSecretKey, amount, hooks) =>
 
   try {
     console.log(`🚀 Sweeping ${stellarAmount} USDC from ${merchantKeypair.publicKey()} → master`);
-    const hash = await submitTracked(merchantKeypair, StellarSdk.Operation.payment({
-      destination: masterKeypair.publicKey(),
-      asset: usdcAsset,
-      amount: stellarAmount,
-    }), hooks);
+    const hash = await submitTracked(merchantKeypair, [usdcPayment(masterKeypair.publicKey(), stellarAmount)], hooks);
 
     console.log(`✅ USDC sweep hash: ${hash}`);
     return hash;

@@ -911,6 +911,8 @@ const merchantSchema = new mongoose.Schema({
   settlementRule: {
     enabled: { type: Boolean, default: false },
     stellarSharePercent: { type: Number, default: 0, min: 0, max: 100 },
+    // instant: each payment on its own. daily: one batch at 23:59 Nairobi time.
+    schedule: { type: String, enum: ['instant', 'daily'], default: 'instant' },
   },
   // WebAuthn Passkeys — each device gets its own entry.
   // credentialID is base64url, publicKey is base64.

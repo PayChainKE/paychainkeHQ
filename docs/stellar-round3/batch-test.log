@@ -1,0 +1,21 @@
+✔ KES is untouched until the sweep
+✔ nothing due before the cutoff
+✔ a repeated payment is not queued twice
+✔ 30 payments, 10 merchants, one transaction
+✔ the KES share is taken once
+✔ USDC matches the ledger
+✔ every payment has the batch hash, its own receipt and a share of the fee
+✔ one wallet entry per merchant
+✔ one bad wallet does not hold up the others
+✔ the bad wallet gets its KES back and a reason
+✔ only what the balance covers is converted, never below zero
+✔ a lost reply is left open, not refunded
+✔ it is completed from the ledger, paid once
+✔ KES is held while the outcome is unknown
+✔ then returned, and the payment waits for another try
+✔ the retry settles it
+✔ more than 100 merchants are split across transactions
+✔ every USDC balance matches the ledger
+✔ nothing left unfinished
+✔ batch numbers are unique and every batch has a log
+All passed

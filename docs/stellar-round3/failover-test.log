@@ -1,0 +1,42 @@
+Stellar connection recovery test, 2027-01-01T13:12:54.770Z
+Main: https://horizon-testnet.stellar.org (through a local stand-in that can be told to fail)
+Backup: https://rpc.ankr.com/http/stellar_testnet_horizon
+
+  0.2s  Setting up three test wallets on Stellar testnet
+
+ 33.7s  1. Everything is working
+ 42.7s     https://stellar.expert/explorer/testnet/tx/0e1c09d3475ea3796313d37c00765b4fbc369606f2f4f890142c03e1e20da10e
+ 42.7s     PASS  all 3 wallets were paid exactly once
+ 42.7s     PASS  no switching needed
+
+ 42.7s  2. The main server goes down before a batch is sent
+ 43.1s     main server failed: Service Unavailable
+ 43.1s     SWITCHED from main server to backup (rpc.ankr.com)
+ 53.8s     https://stellar.expert/explorer/testnet/tx/382bcac5a3c36be4ea3a90d5ca22aeb11bcc93662fa83a195ae65ad08a6021d3
+ 53.8s     PASS  all 3 wallets were paid exactly once
+ 53.8s     PASS  the backup took over
+
+ 53.8s  3. The main server comes back
+ 53.8s     waiting for it to be tried again
+ 58.5s     trying the main server again
+ 61.4s     main server is back
+ 61.4s     PASS  the main server is in use again
+
+ 61.4s  4. The batch is sent, but the reply never arrives
+ 68.7s     (main server: transaction passed on, then the connection is cut before the reply)
+ 68.7s     main server failed: fetch failed
+ 70.2s     SWITCHED from main server to backup (rpc.ankr.com)
+ 75.5s     https://stellar.expert/explorer/testnet/tx/87786101a059935163ba8abaee70e6a4b31ca16cc59d3af81de99b3dac2d2900
+ 75.5s     PASS  all 3 wallets were paid exactly once
+ 75.5s     PASS  the reply really was lost
+ 75.5s     confirmed from the public ledger, not sent again as a new payment
+ 84.8s     trying the main server again
+ 86.0s     main server is back
+
+ 86.0s  5. The network says the fee is too low (the rejection is simulated, the fee bump is real)
+ 87.3s     FEE BUMP on the same transaction, now up to 1000 stroops per operation
+ 94.5s     https://stellar.expert/explorer/testnet/tx/c66574abf63328d071a5a713df0cf1afc30ab7005d582ebf7999b97ecbc2e553
+ 94.5s     PASS  all 3 wallets were paid exactly once
+ 94.7s     PASS  the ledger shows a fee-bump transaction (limit 4000 stroops, charged 400)
+
+ 94.7s  ALL CHECKS PASSED

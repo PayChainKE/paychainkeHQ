@@ -4,7 +4,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { getTransactions, getFeePreview, simulateIncomingPayment, swapKesToUsdc, activateWallet, getLiveRate, sendMoney, syncWalletBalance, generatePaymentLink, listPaymentLinks, getPaymentLink, processPaymentLink, getMerchantByAccount, payToMerchantAccount, emailStatement, downloadSticker, getPublicSTKStatus, getCheckoutPreview, createCheckoutPage, listCheckoutPages, getCheckoutPageForMerchant, updateCheckoutPage, deleteCheckoutPage, getCheckoutPagePublic, checkoutPageCheckout } from '../controllers/transactionController.js';
 import { protectMerchant, payoutAccountGuard } from '../middleware/authMiddleware.js';
-import { getRule, updateRule, redeem, getReconciliation, downloadReconciliationCsv } from '../controllers/stellarSettlementController.js';
+import { getRule, updateRule, getConnectionHealth, redeem, getReconciliation, downloadReconciliationCsv, downloadReconciliationPdf } from '../controllers/stellarSettlementController.js';
 
 const router = express.Router();
 
@@ -140,8 +140,10 @@ const redeemLimiter = rateLimit({
 router.get('/settlement-rule', protectMerchant, getRule);
 router.put('/settlement-rule', protectMerchant, updateRule);
 router.post('/wallet/redeem', protectMerchant, redeemLimiter, redeem);
+router.get('/wallet/connection-health', protectMerchant, getConnectionHealth);
 router.get('/wallet/reconciliation', protectMerchant, getReconciliation);
 router.get('/wallet/reconciliation.csv', protectMerchant, downloadReconciliationCsv);
+router.get('/wallet/reconciliation.pdf', protectMerchant, downloadReconciliationPdf);
 router.get('/', protectMerchant, getTransactions);
 
 export default router;
