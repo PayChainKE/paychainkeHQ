@@ -126,7 +126,7 @@ import { requestPoolCredit, confirmPoolCredit } from '../controllers/poolCreditC
 import { upload, uploadReceipt, uploadMemory } from '../utils/cloudinary.js';
 import { registerAdminEventClient } from '../utils/adminEventStream.js';
 import { getDocumentViewUrl } from '../controllers/documentViewController.js';
-import { getStellarStatement, exportStellarStatementCsv, getStellarShadow } from '../controllers/stellarStatementController.js';
+import { getStellarStatement, exportStellarStatementCsv, exportStellarStatementPdf, getStellarShadow, getStellarBatches } from '../controllers/stellarStatementController.js';
 import {
   previewBalancePayout, requestBalancePayout, confirmBalancePayout,
   previewBulkBalancePayout, requestBulkBalancePayout, confirmBulkBalancePayout, getBulkBalancePayout, listBulkBalancePayouts,
@@ -239,10 +239,12 @@ router.get('/merchants/:id/audit-log', protect, excludeOfficer, getMerchantAudit
 // Signed, short-lived link for opening a stored KYC/KYB document (PDFs
 // won't open over their plain Cloudinary URL) — see documentViewController.js.
 router.get('/documents/view-url', protect, excludeOfficer, getDocumentViewUrl);
-// Stellar Instaward pilot statement (CSV here; PDF is built client-side) —
+// Stellar Instaward pilot statement —
 // see stellarStatementController.js.
 router.get('/stellar/statement', protect, excludeOfficer, getStellarStatement);
 router.get('/stellar/statement.csv', protect, excludeOfficer, exportStellarStatementCsv);
+router.get('/stellar/statement.pdf', protect, excludeOfficer, exportStellarStatementPdf);
+router.get('/stellar/batches', protect, excludeOfficer, getStellarBatches);
 router.get('/stellar/shadow', protect, excludeOfficer, getStellarShadow);
 // Full transaction history for one merchant, admin-scoped — backs the
 // "Generate Statement" download in the merchant detail drawer (defaults to

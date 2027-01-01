@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { scheduleSettlementSplit } from './stellarSettlementService.js';
+import { logPaymentNotification } from './stellarHealthService.js';
 import Merchant from '../models/Merchant.js';
 import Transaction from '../models/Transaction.js';
 import STKRequest from '../models/STKRequest.js';
@@ -244,8 +245,15 @@ export async function creditNcbaCollection({ merchant, grossAmount, bankRef, cus
     // Stellar wallet. Detached and after the credit, so it can never delay or
     // fail the payment (see services/stellarSettlementService.js).
     scheduleSettlementSplit(result.merchant, netAmount, bankRef);
+    logPaymentNotification(result.merchant, { source: 'bank', reference: bankRef, kesAmount: grossAmount, outcome: 'credited' });
 
     return result;
+  } catch (err) {
+    const duplicate = err instanceof DuplicateCollectionError;
+    logPaymentNotification(merchant, {
+      source: 'bank', reference: bankRef, kesAmount: grossAmount, outcome: duplicate ? 'duplicate' : 'failed', error: duplicate ? null : 'This payment could not be credited.',
+    });
+    throw err;
   } finally {
     await session.endSession();
   }

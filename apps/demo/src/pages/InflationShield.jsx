@@ -8,6 +8,7 @@ import { useMerchantAuth } from '../context/MerchantAuthContext'
 import StellarConnectPanel from '../components/ui/StellarConnectPanel'
 import SettlementRuleCard from '../components/stellar/SettlementRuleCard'
 import RequestPayoutModal from '../components/stellar/RequestPayoutModal'
+import ConnectionHealth from '../components/stellar/ConnectionHealth'
 import ReconciliationTable from '../components/stellar/ReconciliationTable'
 import api from '../api/config'
 
@@ -360,6 +361,8 @@ export default function InflationShield() {
 
             {/* Settlement statement — Stellar Instaward D2 */}
             <ReconciliationTable refreshKey={ledgerRefresh} />
+
+            <ConnectionHealth refreshKey={ledgerRefresh} />
 
             <RequestPayoutModal
               open={showPayout}

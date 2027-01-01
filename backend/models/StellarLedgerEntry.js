@@ -14,12 +14,13 @@ const StellarLedgerEntrySchema = new mongoose.Schema({
   // manual_swap only (the merchant's own Convert button). Kept so a stuck swap
   // can be resolved; not part of the settlement/redemption statements.
   direction: { type: String, enum: ['KES_TO_USDC', 'USDC_TO_KES', null], default: null },
+  // queued: waiting for the end-of-day batch, KES not taken yet.
   // pending: on-chain leg not finished yet. completed: confirmed on the
   // ledger. failed: definitively rejected (nothing moved, KES refunded).
   // unconfirmed: the network call timed out / errored ambiguously — it may or
   // may not have landed. resolveStuckEntries() looks up pendingTxHash and
   // completes it, or refunds it once the transaction has provably expired.
-  status: { type: String, enum: ['pending', 'completed', 'failed', 'unconfirmed'], default: 'pending' },
+  status: { type: String, enum: ['queued', 'pending', 'completed', 'failed', 'unconfirmed'], default: 'pending' },
   // The incoming payment (Transaction.reference) a split was taken from.
   sourceReference: { type: String, default: null },
   splitPercent: { type: Number, default: null },
@@ -35,6 +36,13 @@ const StellarLedgerEntrySchema = new mongoose.Schema({
   // True when pendingTxHash is reliably recorded, so its absence proves
   // nothing was sent. Older rows lack this and are never auto-resolved.
   hashTracked: { type: Boolean, default: false },
+  // What the network charged, in XLM. Filled in after completion by
+  // recordNetworkFees().
+  networkFeeXlm: { type: Number, default: null },
+  // End-of-day settlements only (see services/stellarBatchService.js).
+  batchId: { type: mongoose.Schema.Types.ObjectId, ref: 'StellarBatch', default: null, index: true },
+  attempts: { type: Number, default: 0 },
+  nextAttemptAt: { type: Date, default: null },
   receiptHash: { type: String, default: null },
   // Redemptions only: the simulated Safaricom B2C request/response. Never sent
   // anywhere — generated locally and stored for the audit trail.
@@ -45,6 +53,7 @@ const StellarLedgerEntrySchema = new mongoose.Schema({
 }, { timestamps: true });
 
 StellarLedgerEntrySchema.index({ merchantId: 1, createdAt: -1 });
+StellarLedgerEntrySchema.index({ status: 1, createdAt: 1 });
 // At most one split per incoming payment, so a webhook retry can never split
 // the same payment twice.
 StellarLedgerEntrySchema.index(

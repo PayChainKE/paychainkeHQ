@@ -45,6 +45,7 @@ const { default: Merchant } = await import('../models/Merchant.js');
 const { default: StellarLedgerEntry } = await import('../models/StellarLedgerEntry.js');
 const { default: Transaction } = await import('../models/Transaction.js');
 const settlement = await import('../services/stellarSettlementService.js');
+const { loadStatementEntries, parseStatementFilters } = await import('../services/stellarStatementService.js');
 const { creditNcbaCollection, DuplicateCollectionError } = await import('../services/ncbaLedgerService.js');
 const stellar = await import('../utils/stellarHelper.js');
 const { encryptKey } = await import('../utils/cryptoHelper.js');
@@ -101,6 +102,7 @@ const mockDeps = {
   },
   balance: async (pub) => fake.wallets.get(pub) || 0,
   lookup: async (hash) => (landed.has(hash) ? 'success' : 'expired'),
+  finalHash: async (hash) => hash,
 };
 
 const base = MODE === 'live' ? realDeps : mockDeps;
@@ -400,7 +402,7 @@ for (let i = 0; i < merchants.length; i++) {
 }
 
 // Statement export.
-const csv = settlement.ledgerToCsv(await settlement.listLedgerEntries(merchants[0].id));
+const csv = settlement.ledgerToCsv((await loadStatementEntries([merchants[0].id], parseStatementFilters())).entries);
 check('CSV export has StellarExpert links', csv.includes('stellar.expert/explorer/testnet/tx/'));
 
 // ── Report ──────────────────────────────────────────────────────────────

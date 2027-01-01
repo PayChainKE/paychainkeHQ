@@ -25,7 +25,7 @@ const mockLedger = ({ closedAt = new Date(), tx = null }) => {
 
 beforeEach(() => {
   for (const m of ['log', 'warn', 'error']) jest.spyOn(console, m).mockImplementation(() => {});
-  jest.spyOn(server, 'fetchBaseFee').mockResolvedValue(100);
+  jest.spyOn(server, 'feeStats').mockResolvedValue({ last_ledger_base_fee: '100', ledger_capacity_usage: '0.1', max_fee: { p80: '5000' } });
   jest.spyOn(server, 'loadAccount').mockImplementation(async () => new StellarSdk.Account(master.publicKey(), '1'));
 });
 afterEach(() => jest.restoreAllMocks());
@@ -90,12 +90,58 @@ describe('sending', () => {
     expect(submit).not.toHaveBeenCalled();
   });
   test('a lost response is settled from the ledger, never by a second payment', async () => {
-    mockLedger({ tx: { successful: true } });
+    mockLedger({ tx: { successful: true, hash: 'f'.repeat(64) } });
     const submit = jest.spyOn(server, 'submitTransaction').mockRejectedValue(new Error('timeout'));
     let hash;
     await expect(stellar.settleInflationShield(dest, 1, { onPrepared: (p) => { hash = p.hash; } })).resolves.toMatch(/^[0-9a-f]{64}$/);
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('fees', () => {
+  const sentFees = (submit) => submit.mock.calls.map(([tx]) => Number(tx.fee));
+  test('minimum when quiet, the going rate when busy, never above the cap', async () => {
+    await expect(stellar.suggestFee()).resolves.toBe(100);
+    server.feeStats.mockResolvedValue({ last_ledger_base_fee: '100', ledger_capacity_usage: '0.9', max_fee: { p80: '5000' } });
+    await expect(stellar.suggestFee()).resolves.toBe(5000);
+    server.feeStats.mockResolvedValue({ last_ledger_base_fee: '100', ledger_capacity_usage: '1', max_fee: { p80: '90000000' } });
+    await expect(stellar.suggestFee()).resolves.toBe(100_000);
+  });
+  test('a fee that is too low is bumped on the same transaction, not paid twice', async () => {
+    const submit = jest.spyOn(server, 'submitTransaction')
+      .mockRejectedValueOnce(httpError(400, { transaction: 'tx_insufficient_fee' }))
+      .mockRejectedValueOnce(httpError(400, { transaction: 'tx_insufficient_fee' }))
+      .mockResolvedValueOnce({ hash: 'bumped' });
+    const onPrepared = jest.fn();
+    await expect(stellar.settleInflationShield(dest, 1, { onPrepared })).resolves.toBe('bumped');
+    expect(onPrepared).toHaveBeenCalledTimes(1);
+    expect(sentFees(submit)).toEqual([100, 2000, 20_000]); // a bump also pays for itself as one operation
+    const [original, bump] = submit.mock.calls.map(([tx]) => tx);
+    expect(bump.innerTransaction.hash().equals(original.hash())).toBe(true);
+  });
+});
+
+describe('settleBatch', () => {
+  const pay = (n) => Array.from({ length: n }, () => ({ destination: StellarSdk.Keypair.random().publicKey(), amount: 1.5 }));
+  test('sends one transaction with a payment per merchant', async () => {
+    const submit = jest.spyOn(server, 'submitTransaction').mockResolvedValue({ hash: 'batch' });
+    await expect(stellar.settleBatch(pay(10), 'B20270101-1', {})).resolves.toBe('batch');
+    const [tx] = submit.mock.calls[0];
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(tx.operations).toHaveLength(10);
+    expect(tx.operations[0]).toMatchObject({ type: 'payment', amount: '1.5000000' });
+    expect(tx.memo.value.toString()).toBe('B20270101-1');
+  });
+  test('says which payment was rejected, and does not blame merchants for our own balance', async () => {
+    const submit = jest.spyOn(server, 'submitTransaction');
+    submit.mockRejectedValueOnce(httpError(400, { transaction: 'tx_failed', operations: ['op_success', 'op_no_trust'] }));
+    await expect(stellar.settleBatch(pay(2), 'B', {})).rejects.toMatchObject({ badOperations: [{ index: 1, code: 'op_no_trust' }] });
+    submit.mockRejectedValueOnce(httpError(400, { transaction: 'tx_failed', operations: ['op_success', 'op_underfunded'] }));
+    await expect(stellar.settleBatch(pay(2), 'B', {})).rejects.toMatchObject({ badOperations: [], message: /insufficient USDC/ });
+  });
+  test('more than 100 payments is refused', async () => {
+    await expect(stellar.settleBatch(pay(101), 'B', {})).rejects.toThrow(/1 to 100/);
   });
 });
 

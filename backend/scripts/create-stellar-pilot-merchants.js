@@ -1,4 +1,4 @@
-// Creates the five Stellar Instaward pilot merchants — realistic (invented)
+// Creates the ten Stellar Instaward pilot merchants — realistic (invented)
 // Kenyan SMEs across different trades and counties, each a flagged
 // isDemoMerchant account with its own Stellar TESTNET wallet and a
 // pre-configured settlement rule. They sign in on the demo app.
@@ -16,16 +16,17 @@
 //
 //   Preview (writes nothing) — one email per pilot:
 //     PILOT_PASSWORD='...' node backend/scripts/create-stellar-pilot-merchants.js \
-//       --phones=0712000001,0712000002,0712000003,0712000004,0712000005 \
-//       --emails=a@x.com,b@x.com,c@x.com,d@x.com,e@x.com
-//   ...or one inbox for all five, plus-aliased:
+//       --phones=0712000001,0712000002,...,0712000010 \
+//       --emails=a@x.com,b@x.com,...,j@x.com
+//   ...or one inbox for all ten, plus-aliased:
 //     PILOT_PASSWORD='...' node backend/scripts/create-stellar-pilot-merchants.js \
-//       --phones=0712000001,0712000002,0712000003,0712000004,0712000005 \
+//       --phones=0712000001,0712000002,...,0712000010 \
 //       --email-base=you@gmail.com
 //   Create:  add --yes
 //
 // Run it where the real MONGO_URI is set (e.g. the Render shell). Re-running is
-// safe: a pilot whose email already exists is skipped.
+// safe: a pilot that is already set up (same business name or email) is skipped,
+// so this also adds the five round three pilots next to the first five.
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -34,38 +35,7 @@ const args = Object.fromEntries(process.argv.slice(2).map((a) => {
   return [k, v.length ? v.join('=') : true];
 }));
 
-const PILOTS = [
-  {
-    slug: 'wanjiku-greens', businessName: 'Wanjiku Fresh Greens Ltd',
-    first: 'Grace', other: 'Wanjiku', surname: 'Mwangi', businessType: 'Limited Liability Company (LLC)',
-    county: 'Nairobi', area: 'Dagoretti North', ward: 'Kawangware', street: 'Naivasha Road', employees: '11-50',
-    rule: { enabled: true, stellarSharePercent: 20 }, // keeps most of its float liquid
-  },
-  {
-    slug: 'kilimani-brew', businessName: 'Kilimani Brew House',
-    first: 'Daniel', other: 'Otieno', surname: 'Ouma', businessType: 'Limited Liability Company (LLC)',
-    county: 'Nairobi', area: 'Dagoretti North', ward: 'Kilimani', street: 'Argwings Kodhek Road', employees: '11-50',
-    rule: { enabled: true, stellarSharePercent: 50 },
-  },
-  {
-    slug: 'pwani-fish', businessName: 'Pwani Fresh Fish Traders',
-    first: 'Amina', other: 'Hassan', surname: 'Mwinyi', businessType: 'Partnership',
-    county: 'Mombasa', area: 'Nyali', ward: 'Kongowea', street: 'Kongowea Market Road', employees: '1-10',
-    rule: { enabled: true, stellarSharePercent: 80 }, // reserve-heavy
-  },
-  {
-    slug: 'rift-dairy', businessName: 'Rift Valley Dairy Cooperative',
-    first: 'Peter', other: 'Kiprono', surname: 'Rotich', businessType: 'Cooperative Society',
-    county: 'Nakuru', area: 'Nakuru Town East', ward: 'Flamingo', street: 'Kenyatta Avenue', employees: '51-200',
-    rule: { enabled: true, stellarSharePercent: 20 },
-  },
-  {
-    slug: 'lakeside-hardware', businessName: 'Lakeside Hardware & Building Supplies',
-    first: 'Lucy', other: 'Akinyi', surname: 'Odhiambo', businessType: 'Sole Proprietorship',
-    county: 'Kisumu', area: 'Kisumu Central', ward: 'Kondele', street: 'Kondele Junction Road', employees: '1-10',
-    rule: { enabled: false, stellarSharePercent: 0 }, // control account: rule off
-  },
-];
+const { PILOTS } = await import('./data/stellarPilots.js');
 
 const die = (msg) => { console.error(`\n✖ ${msg}\n`); process.exit(1); };
 
@@ -88,7 +58,7 @@ if (new Set(phones).size !== phones.length) die('Each pilot needs a different ph
 // per pilot — what you want when each pilot has its own owner/phone, e.g.
 // real team members' accounts) or --email-base=you@gmail.com (one inbox,
 // each pilot gets a "you+slug@…" alias — simpler when one person is
-// managing all five). --emails takes priority if both are given.
+// managing them all). --emails takes priority if both are given.
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 let emailFor;
 if (args.emails) {
@@ -107,7 +77,7 @@ if (args.emails) {
 
 const password = process.env.PILOT_PASSWORD || '';
 if (password.length < 12 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/\d/.test(password)) {
-  die('Set PILOT_PASSWORD in the environment: 12+ characters with upper, lower and a digit. It is shared by the five pilots.');
+  die('Set PILOT_PASSWORD in the environment: 12+ characters with upper, lower and a digit. It is shared by the pilots.');
 }
 if (!process.env.MONGO_URI) die('MONGO_URI is not set.');
 if (String(process.env.STELLAR_NETWORK || 'TESTNET').toUpperCase() === 'PUBLIC') die('Refusing to run: STELLAR_NETWORK is PUBLIC. Pilots are testnet only.');
@@ -137,6 +107,7 @@ const failed = [];
 for (let i = 0; i < PILOTS.length; i++) {
   const p = PILOTS[i];
   const email = emailFor(i);
+  if (await Merchant.exists({ businessName: p.businessName, isDemoMerchant: true })) { console.log(`\n  ↷ ${p.businessName}: already set up — skipped`); continue; }
   if (await Merchant.exists({ email })) { console.log(`\n  ↷ ${p.businessName}: ${email} already exists — skipped`); continue; }
   if (await Merchant.exists({ phone: phones[i] })) { console.log(`\n  ↷ ${p.businessName}: ${phones[i]} is already used by another merchant — skipped`); continue; }
 

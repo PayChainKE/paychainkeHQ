@@ -82,7 +82,9 @@ import { loadTariffCache, startTariffCacheRefreshInterval } from './services/tar
 import { loadSanctionsList, startSanctionsListRefreshInterval } from './services/sanctionsListCache.js';
 import { backfillNcbaMerchantCodes } from './migrations/backfillNcbaMerchantCodes.js';
 import { checkAndSendDormancyReminders } from './services/dormancyReminderService.js';
-import { resolveStuckEntries } from './services/stellarSettlementService.js';
+import { recordNetworkFees, resolveStuckEntries } from './services/stellarSettlementService.js';
+import { resolveStuckBatches, runSettlementSweep } from './services/stellarBatchService.js';
+import { recordNetworkEvents } from './services/stellarHealthService.js';
 import { runShadowSweep } from './services/stellarShadowService.js';
 import { checkAndSendTaxDeadlineReminders } from './services/taxDeadlineReminderService.js';
 import { purgeExpiredRejectedKycDocuments } from './services/kycDocumentRetentionService.js';
@@ -552,7 +554,17 @@ async function bootstrap() {
   resolveStuckEntries().catch((e) => console.error('Stellar resolve sweep failed:', e));
   setInterval(() => {
     resolveStuckEntries().catch((e) => console.error('Stellar resolve sweep failed:', e));
+    recordNetworkFees().catch((e) => console.error('Stellar network fee sweep failed:', e));
   }, 60 * 1000);
+
+  // End-of-day settlement: one batch at 23:59 Nairobi time for merchants on the
+  // daily schedule. Checked every 30 seconds; it settles whatever was waiting at
+  // the last 23:59, so a restart at that moment only delays it.
+  recordNetworkEvents();
+  const settlementTick = () => resolveStuckBatches().then(() => runSettlementSweep())
+    .catch((e) => console.error('Stellar settlement sweep failed:', e));
+  settlementTick();
+  setInterval(settlementTick, 30 * 1000);
 
   // Stellar shadow mode: copies included merchants' payments to Stellar
   // testnet. Does nothing unless STELLAR_SHADOW_MODE=true.

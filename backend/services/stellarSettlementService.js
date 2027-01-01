@@ -45,11 +45,15 @@ export class SettlementError extends Error {
 // can run without the network (see scripts/stellar-stress-test.js).
 const deps = {
   settle: stellar.settleInflationShield,
+  settleBatch: stellar.settleBatch,
   sweep: stellar.swapUsdcToKesOnChain,
   balance: stellar.getWalletBalance,
   lookup: stellar.lookupTransaction,
+  finalHash: stellar.getFinalHash,
+  feeCharged: stellar.getFeeCharged,
   rate: getLiveKesToUsdcRate,
 };
+export const stellarDeps = deps;
 export const __setStellarDeps = (overrides) => Object.assign(deps, overrides);
 
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -153,8 +157,8 @@ const csvCell = (v) => {
 };
 
 export const RECONCILIATION_COLUMNS = [
-  'Date (UTC)', 'Type', 'Status', 'Source payment', 'Split %', 'KES', 'USDC', 'Rate (USDC per KES)',
-  'Stellar tx hash', 'StellarExpert link', 'Receipt hash', 'Simulated M-Pesa receipt', 'Note',
+  'Date (UTC)', 'Type', 'Status', 'Source payment', 'Payment KES', 'M-Pesa fee KES', 'PayChain fee KES', 'Net credited KES',
+  'Settled', 'Split %', 'KES', 'USDC', 'Rate (USDC per KES)', 'KES per USDC', 'Stellar network fee XLM', 'Stellar tx hash', 'StellarExpert link', 'Receipt hash', 'Simulated M-Pesa receipt', 'Note',
 ];
 
 export function ledgerEntryToRow(e) {
@@ -163,10 +167,17 @@ export function ledgerEntryToRow(e) {
     e.kind === 'split_settlement' ? 'Auto-settlement to Stellar' : 'Redemption to M-Pesa (simulated)',
     e.status,
     e.sourceReference || '',
+    e.grossKes ?? '',
+    e.mpesaFeeKes ?? '',
+    e.paychainFeeKes ?? '',
+    e.netKes ?? '',
+    e.kind !== 'split_settlement' ? '' : e.batchNumber ? `End of day, batch ${e.batchNumber}` : e.status === 'queued' ? 'End of day, waiting' : 'Instant',
     e.splitPercent ?? '',
     e.kesAmount ?? '',
     e.usdcAmount ?? '',
     e.rate ?? '',
+    e.kesPerUsdc ?? '',
+    e.networkFeeXlm ?? '',
     e.stellarTxHash || '',
     explorerTxUrl(e.stellarTxHash) || '',
     e.receiptHash || '',
@@ -191,7 +202,7 @@ const DEFINITIVE_FAILURE = [
 export const isDefinitiveFailure = (err) =>
   err?.code === 'INSUFFICIENT_USDC' || DEFINITIVE_FAILURE.some((re) => re.test(String(err?.message || '')));
 
-const withTimeout = (promise, ms = stellarCallTimeoutMs) => {
+export const withTimeout = (promise, ms = stellarCallTimeoutMs) => {
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(
@@ -223,7 +234,7 @@ const assertPilotMerchant = (merchant) => {
 export const MASTER_LOCK = 'MASTER_WALLET';
 const UNFINISHED = ['pending', 'unconfirmed'];
 
-const inTransaction = async (fn) => {
+export const inTransaction = async (fn) => {
   const session = await mongoose.startSession();
   try {
     let result;
@@ -240,7 +251,7 @@ const inTransaction = async (fn) => {
  * nothing ever left for the network. Model is where the entry lives (shadow mode
  * keeps its own, see stellarShadowService.js).
  */
-export const sendTracked = (entryId, lockKey, send, Model = StellarLedgerEntry) => stellar.withAccountLock(lockKey, async () => {
+export const sendTracked = (entryId, lockKey, send, Model = StellarLedgerEntry, timeoutMs = undefined) => stellar.withAccountLock(lockKey, async () => {
   const state = { prepared: false, cancelled: false };
   const hooks = {
     isCancelled: () => state.cancelled,
@@ -263,7 +274,7 @@ export const sendTracked = (entryId, lockKey, send, Model = StellarLedgerEntry) 
     },
   };
   try {
-    return await withTimeout(send(hooks));
+    return await withTimeout(send(hooks), timeoutMs);
   } catch (err) {
     state.cancelled = true;
     err.notSent = !state.prepared;
@@ -289,7 +300,7 @@ async function failEntry(entry, { errorCode, errorMessage, match = {} }) {
   });
 }
 
-const mirrorTransaction = (entry, merchant, txHash) => {
+export const mirrorTransaction = (entry, merchant, txHash) => {
   const wallet = { name: merchant.businessName, id: merchant.stellarPublicKey };
   const common = {
     merchantId: merchant._id, accountNumber: merchant.ncbaMerchantCode, type: 'fx_swap',
@@ -370,7 +381,7 @@ async function handleSendError(entry, err) {
 }
 
 // A 'pending' entry this old was abandoned (e.g. by a restart mid-send).
-const ABANDONED_AFTER_MS = 10 * 60 * 1000;
+export const ABANDONED_AFTER_MS = 10 * 60 * 1000;
 let resolving = false;
 
 /**
@@ -387,6 +398,7 @@ export async function resolveStuckEntries({ limit = 100 } = {}) {
   try {
     const stuck = await StellarLedgerEntry.find({
       hashTracked: true,
+      batchId: null, // batched ones are settled by resolveStuckBatches()
       $or: [
         { status: 'unconfirmed' },
         { status: 'pending', createdAt: { $lt: new Date(Date.now() - ABANDONED_AFTER_MS) } },
@@ -398,7 +410,7 @@ export async function resolveStuckEntries({ limit = 100 } = {}) {
         const hash = entry.pendingTxHash;
         const outcome = hash ? await withTimeout(deps.lookup(hash, entry.pendingTxExpiresAt)) : 'never_sent';
         if (outcome === 'success') {
-          await completeEntry(entry, hash);
+          await completeEntry(entry, await deps.finalHash(hash).catch(() => hash));
           summary.completed++;
         } else if (outcome === 'unknown') {
           summary.waiting++;
@@ -423,15 +435,43 @@ export async function resolveStuckEntries({ limit = 100 } = {}) {
   }
 }
 
+/**
+ * Fills in what the network charged for completed movements (shown on the
+ * statements). A batch's fee is shared equally between the payments in it. Done afterwards so it can never slow down or fail a settlement.
+ */
+export async function recordNetworkFees({ limit = 50 } = {}) {
+  const missing = await StellarLedgerEntry.find({
+    status: 'completed', stellarTxHash: { $type: 'string' }, networkFeeXlm: null,
+  }).sort({ createdAt: -1 }).limit(limit).select('stellarTxHash').lean();
+  const entries = [...new Map(missing.map((e) => [e.stellarTxHash, e])).values()];
+  let recorded = 0;
+  for (let i = 0; i < entries.length; i += 5) {
+    await Promise.all(entries.slice(i, i + 5).map(async (e) => {
+      try {
+        const charged = await withTimeout(deps.feeCharged(e.stellarTxHash));
+        const sharedBy = await StellarLedgerEntry.countDocuments({ stellarTxHash: e.stellarTxHash });
+        const { modifiedCount } = await StellarLedgerEntry.updateMany(
+          { stellarTxHash: e.stellarTxHash, networkFeeXlm: null }, { $set: { networkFeeXlm: charged / sharedBy } }
+        );
+        recorded += modifiedCount;
+      } catch (err) {
+        console.error(`⚠️ Could not read the network fee for ${e.stellarTxHash}:`, err.message);
+      }
+    }));
+  }
+  return recorded;
+}
+
 // ── Settlement rule (Deliverable 1) ─────────────────────────────────────
 
 export const getSettlementRule = (merchant) => {
   const enabled = !!merchant?.settlementRule?.enabled;
   const stellarSharePercent = Number(merchant?.settlementRule?.stellarSharePercent) || 0;
-  return { enabled, stellarSharePercent, liquidSharePercent: 100 - stellarSharePercent };
+  const schedule = merchant?.settlementRule?.schedule === 'daily' ? 'daily' : 'instant';
+  return { enabled, stellarSharePercent, liquidSharePercent: 100 - stellarSharePercent, schedule };
 };
 
-export async function saveSettlementRule(merchantId, { enabled, stellarSharePercent }) {
+export async function saveSettlementRule(merchantId, { enabled, stellarSharePercent, schedule }) {
   const merchant = await Merchant.findById(merchantId).select('isDemoMerchant stellarPublicKey settlementRule');
   assertPilotMerchant(merchant);
 
@@ -442,10 +482,13 @@ export async function saveSettlementRule(merchantId, { enabled, stellarSharePerc
   if (typeof enabled !== 'boolean') {
     throw new SettlementError('enabled must be true or false.', 'INVALID_ENABLED');
   }
+  if (schedule !== undefined && !['instant', 'daily'].includes(schedule)) {
+    throw new SettlementError('Schedule must be instant or daily.', 'INVALID_SCHEDULE');
+  }
 
   const updated = await Merchant.findByIdAndUpdate(
     merchantId,
-    { $set: { 'settlementRule.enabled': enabled, 'settlementRule.stellarSharePercent': Math.round(pct * 100) / 100 } },
+    { $set: { 'settlementRule.enabled': enabled, 'settlementRule.stellarSharePercent': Math.round(pct * 100) / 100, ...(schedule ? { 'settlementRule.schedule': schedule } : {}) } },
     { returnDocument: 'after' }
   );
   return getSettlementRule(updated);
@@ -466,6 +509,21 @@ export async function applySettlementSplit({ merchantId, netAmount, sourceRefere
 
   const { stellarKes } = computeSplit(netAmount, rule.stellarSharePercent);
   if (stellarKes < MIN_SPLIT_KES) return { skipped: 'below_minimum' };
+
+  // End-of-day merchants: only noted here. The KES stays with the merchant until
+  // the nightly sweep (services/stellarBatchService.js).
+  if (rule.schedule === 'daily') {
+    try {
+      const queued = await StellarLedgerEntry.create({
+        merchantId, kind: 'split_settlement', status: 'queued', sourceReference: sourceReference || null,
+        splitPercent: rule.stellarSharePercent, kesAmount: stellarKes,
+      });
+      return { queued: true, entryId: queued._id, kesAmount: stellarKes };
+    } catch (err) {
+      if (err?.code === 11000) return { skipped: 'already_split' };
+      throw err;
+    }
+  }
 
   const ratePerKes = await deps.rate();
   const usdcAmount = round7(stellarKes * ratePerKes);
@@ -655,11 +713,4 @@ export async function swapManually({ merchantId, direction, amount }) {
   }
   const { merchant: updated } = await completeEntry(entry, txHash);
   return { txHash, kesAmount, usdcAmount, kesBalance: updated.kesBalance, usdcBalance: updated.usdcBalance };
-}
-
-// ── Reconciliation statement ────────────────────────────────────────────
-
-export async function listLedgerEntries(merchantId, { limit = 500 } = {}) {
-  const rows = await StellarLedgerEntry.find({ merchantId, kind: { $in: STATEMENT_KINDS } }).sort({ createdAt: -1 }).limit(limit).lean();
-  return rows.map((r) => ({ ...r, stellarExpertUrl: explorerTxUrl(r.stellarTxHash) }));
 }
