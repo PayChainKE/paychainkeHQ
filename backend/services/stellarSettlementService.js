@@ -186,8 +186,9 @@ export function ledgerEntryToRow(e) {
   ];
 }
 
-export function ledgerToCsv(entries) {
-  return [RECONCILIATION_COLUMNS, ...entries.map(ledgerEntryToRow)]
+export function ledgerToCsv(entries, { withMerchant = false } = {}) {
+  const row = (e) => (withMerchant ? [e.businessName, ...ledgerEntryToRow(e)] : ledgerEntryToRow(e));
+  return [withMerchant ? ['Merchant', ...RECONCILIATION_COLUMNS] : RECONCILIATION_COLUMNS, ...entries.map(row)]
     .map((row) => row.map(csvCell).join(','))
     .join('\r\n');
 }

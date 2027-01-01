@@ -47,6 +47,12 @@ test('CSV carries the fee breakdown and the exchange rate', () => {
   expect(at('Stellar network fee XLM')).toBe('0.00001');
 });
 
+test('a CSV for several merchants names the merchant on every row', () => {
+  const [head, row] = ledgerToCsv([{ ...settlement, businessName: 'Duka Moja' }], { withMerchant: true }).split('\r\n').map((l) => l.split(','));
+  expect([head[0], row[0]]).toEqual(['Merchant', 'Duka Moja']);
+  expect(row).toHaveLength(RECONCILIATION_COLUMNS.length + 1);
+});
+
 test('PDF breaks across pages and links every transaction to StellarExpert', async () => {
   const entries = [...Array.from({ length: 40 }, () => settlement), failed, { ...settlement, businessName: 'Café 🦁 数' }];
   const bytes = await buildStatementPdf({ title: 'All', filters: 'All dates', entries, totals: statementTotals(entries) });

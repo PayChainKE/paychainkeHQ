@@ -278,7 +278,7 @@ if (args.out) {
   fs.mkdirSync(args.out, { recursive: true });
   const save = (name, data) => fs.writeFileSync(path.join(args.out, name), data);
   save('pilot-run-report.md', report);
-  save('statement-all-pilots.csv', settlement.ledgerToCsv(entries));
+  save('statement-all-pilots.csv', settlement.ledgerToCsv(entries, { withMerchant: true }));
   save('statement-all-pilots.pdf', await buildStatementPdf({ title: `All ${pilots.length} pilot accounts`, filters: 'All dates', entries, totals }));
   const one = entries.filter((e) => e.businessName === pilots[0].businessName);
   save('statement-one-merchant.pdf', await buildStatementPdf({ title: pilots[0].businessName, filters: 'All dates', entries: one, totals: statement.statementTotals(one) }));

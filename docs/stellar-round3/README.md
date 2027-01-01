@@ -11,7 +11,8 @@ Everything here is on **Stellar testnet**. The ten businesses are invented test 
 | Many payments in one Stellar transaction | `backend/services/stellarBatchService.js`, `settleBatch` in `backend/utils/stellarHelper.js` |
 | Automatic run at 23:59 Nairobi time | `runSettlementSweep`, checked every 30 seconds by `backend/server.js`. A server that was down at 23:59 catches up when it starts |
 | Instant or end-of-day switch for merchants | Settlement Rule card, `apps/demo/src/components/stellar/SettlementRuleCard.jsx` |
-| Batch logs | [pilot-run-report.md](pilot-run-report.md), and the End-of-day batches table in the admin portal |
+| Screenshot of the switch | [settlement-schedule.jpg](screenshots/settlement-schedule.jpg) |
+| Batch logs | [batch-logs.jpg](screenshots/batch-logs.jpg), [pilot-run-report.md](pilot-run-report.md), and the End-of-day batches table in the admin portal |
 
 A batch holds one payment per merchant, up to 100. The merchant's KES is taken only when the batch is created. If the batch fails, the KES is returned and the payments are tried again. A wallet that cannot receive USDC is removed, so it does not hold up the others. [batch-test.log](batch-test.log) covers these cases with a real database and a simulated ledger.
 
@@ -22,6 +23,7 @@ A batch holds one payment per merchant, up to 100. The merchant's KES is taken o
 | Backup Horizon server, waits that grow between retries | `backend/utils/horizonClient.js`, set with `STELLAR_FALLBACK_HORIZON_URLS` |
 | Fees that follow demand, and fee bumps | `suggestFee` and `submitTracked` in `backend/utils/stellarHelper.js` |
 | Webhook health log | Connection Health card, `apps/demo/src/components/stellar/ConnectionHealth.jsx` |
+| Health log screenshots | [connection-health.jpg](screenshots/connection-health.jpg), [connection-events.jpg](screenshots/connection-events.jpg) |
 | Failover test run | [failover-test.log](failover-test.log) |
 
 In the failover test, the main server's faults and the "fee too low" rejection are simulated. The payments, the backup server and the fee-bumped transaction are real testnet ones.
